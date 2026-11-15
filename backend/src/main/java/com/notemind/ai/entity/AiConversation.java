@@ -20,15 +20,18 @@ public class AiConversation {
 
     private String title;
 
-    private Long knowledgeBaseId;
+    /** 创建入口：ASSISTANT / NOTE / KNOWLEDGE，三个列表各自只看自己的 */
+    private String origin;
+
+    /** 默认思路范围，仅笔记侧边栏创建的会话有值 */
+    private Long notebookId;
 
     private String providerName;
 
     private String model;
 
-    private String mode;
-
-    private Boolean isFavorite;
+    @TableField("is_favorite")
+    private Boolean favorite;
 
     private Integer messageCount;
 

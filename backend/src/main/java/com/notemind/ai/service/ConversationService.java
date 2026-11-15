@@ -1,0 +1,25 @@
+package com.notemind.ai.service;
+
+import com.notemind.ai.dto.CreateConversationRequest;
+import com.notemind.ai.dto.UpdateConversationRequest;
+import com.notemind.ai.vo.ConversationVO;
+import com.notemind.ai.vo.MessageVO;
+
+import java.util.List;
+
+public interface ConversationService {
+
+    /** 按创建入口分区查询；origin 为空时按 ASSISTANT */
+    List<ConversationVO> list(Long userId, String origin);
+
+    ConversationVO create(Long userId, CreateConversationRequest request);
+
+    ConversationVO update(Long userId, Long id, UpdateConversationRequest request);
+
+    ConversationVO updateFavorite(Long userId, Long id, boolean favorite);
+
+    /** 硬删会话；其消息由本方法显式删除（不使用数据库级联） */
+    void delete(Long userId, Long id);
+
+    List<MessageVO> messages(Long userId, Long conversationId);
+}

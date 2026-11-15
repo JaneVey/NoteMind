@@ -1,0 +1,188 @@
+package com.notemind.ai.service.impl;
+
+import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
+import tools.jackson.core.JacksonException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import com.notemind.ai.dto.CreateConversationRequest;
+import com.notemind.ai.dto.UpdateConversationRequest;
+import com.notemind.ai.entity.AiConversation;
+import com.notemind.ai.entity.AiMessage;
+import com.notemind.ai.mapper.AiConversationMapper;
+import com.notemind.ai.mapper.AiMessageMapper;
+import com.notemind.ai.model.ConversationOrigin;
+import com.notemind.ai.service.ConversationService;
+import com.notemind.ai.vo.ConversationVO;
+import com.notemind.ai.vo.MessageVO;
+import com.notemind.common.exception.BusinessException;
+import com.notemind.common.exception.ErrorCode;
+import com.notemind.note.entity.NoteNotebook;
+import com.notemind.note.mapper.NoteNotebookMapper;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import java.time.OffsetDateTime;
+import java.util.List;
+
+@Slf4j
+@Service
+@RequiredArgsConstructor
+public class ConversationServiceImpl implements ConversationService {
+
+    private final AiConversationMapper conversationMapper;
+    private final AiMessageMapper messageMapper;
+    private final NoteNotebookMapper notebookMapper;
+    private final ObjectMapper objectMapper;
+
+    @Override
+    public List<ConversationVO> list(Long userId, String origin) {
+        ConversationOrigin parsed = ConversationOrigin.parse(origin);
+        List<AiConversation> conversations = conversationMapper.selectList(
+                new LambdaQueryWrapper<AiConversation>()
+                        .eq(AiConversation::getUserId, userId)
+                        .eq(AiConversation::getOrigin, parsed.name())
+                        .orderByDesc(AiConversation::getUpdatedAt)
+                        .orderByDesc(AiConversation::getId));
+        return conversations.stream().map(this::toVO).toList();
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public ConversationVO create(Long userId, CreateConversationRequest request) {
+        ConversationOrigin origin = ConversationOrigin.parse(request.getOrigin());
+        if (request.getNotebookId() != null) {
+            requireNotebook(userId, request.getNotebookId());
+        }
+
+        AiConversation conversation = new AiConversation();
+        conversation.setUserId(userId);
+        conversation.setTitle(StringUtils.hasText(request.getTitle())
+                ? request.getTitle().trim()
+                : "新对话");
+        conversation.setOrigin(origin.name());
+        conversation.setNotebookId(request.getNotebookId());
+        conversation.setFavorite(false);
+        conversation.setMessageCount(0);
+        conversation.setTokenUsage(0);
+        conversationMapper.insert(conversation);
+        return toVO(conversation);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public ConversationVO update(Long userId, Long id, UpdateConversationRequest request) {
+        requireOwned(userId, id);
+
+        if (request.getTitle() != null) {
+            if (request.getTitle().isBlank()) {
+                throw new BusinessException(ErrorCode.PARAM_INVALID, "标题不能为空");
+            }
+            conversationMapper.update(null, new LambdaUpdateWrapper<AiConversation>()
+                    .eq(AiConversation::getId, id)
+                    .eq(AiConversation::getUserId, userId)
+                    .set(AiConversation::getTitle, request.getTitle().trim())
+                    .set(AiConversation::getUpdatedAt, OffsetDateTime.now()));
+        }
+        return toVO(requireOwned(userId, id));
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public ConversationVO updateFavorite(Long userId, Long id, boolean favorite) {
+        requireOwned(userId, id);
+        // 收藏不刷新 updated_at：列表按更新时间排序，否则点一下收藏就会把对话顶到最前
+        conversationMapper.update(null, new LambdaUpdateWrapper<AiConversation>()
+                .eq(AiConversation::getId, id)
+                .eq(AiConversation::getUserId, userId)
+                .set(AiConversation::getFavorite, favorite));
+        return toVO(requireOwned(userId, id));
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void delete(Long userId, Long id) {
+        requireOwned(userId, id);
+        messageMapper.delete(new LambdaQueryWrapper<AiMessage>()
+                .eq(AiMessage::getUserId, userId)
+                .eq(AiMessage::getConversationId, id));
+        conversationMapper.delete(new LambdaQueryWrapper<AiConversation>()
+                .eq(AiConversation::getId, id)
+                .eq(AiConversation::getUserId, userId));
+    }
+
+    @Override
+    public List<MessageVO> messages(Long userId, Long conversationId) {
+        requireOwned(userId, conversationId);
+        List<AiMessage> messages = messageMapper.selectList(
+                new LambdaQueryWrapper<AiMessage>()
+                        .eq(AiMessage::getUserId, userId)
+                        .eq(AiMessage::getConversationId, conversationId)
+                        .orderByAsc(AiMessage::getId));
+        return messages.stream().map(this::toMessageVO).toList();
+    }
+
+    private AiConversation requireOwned(Long userId, Long id) {
+        AiConversation conversation = conversationMapper.selectOne(
+                new LambdaQueryWrapper<AiConversation>()
+                        .eq(AiConversation::getId, id)
+                        .eq(AiConversation::getUserId, userId));
+        if (conversation == null) {
+            throw new BusinessException(ErrorCode.AI_CONVERSATION_NOT_FOUND);
+        }
+        return conversation;
+    }
+
+    private void requireNotebook(Long userId, Long notebookId) {
+        Long count = notebookMapper.selectCount(new LambdaQueryWrapper<NoteNotebook>()
+                .eq(NoteNotebook::getId, notebookId)
+                .eq(NoteNotebook::getUserId, userId));
+        if (count == null || count == 0) {
+            throw new BusinessException(ErrorCode.NOTEBOOK_NOT_FOUND);
+        }
+    }
+
+    private ConversationVO toVO(AiConversation conversation) {
+        ConversationVO vo = new ConversationVO();
+        vo.setId(conversation.getId());
+        vo.setTitle(conversation.getTitle());
+        vo.setOrigin(conversation.getOrigin());
+        vo.setNotebookId(conversation.getNotebookId());
+        vo.setProviderName(conversation.getProviderName());
+        vo.setModel(conversation.getModel());
+        vo.setFavorite(conversation.getFavorite());
+        vo.setMessageCount(conversation.getMessageCount());
+        vo.setTokenUsage(conversation.getTokenUsage());
+        vo.setCreatedAt(conversation.getCreatedAt());
+        vo.setUpdatedAt(conversation.getUpdatedAt());
+        return vo;
+    }
+
+    private MessageVO toMessageVO(AiMessage message) {
+        MessageVO vo = new MessageVO();
+        vo.setId(message.getId());
+        vo.setConversationId(message.getConversationId());
+        vo.setRole(message.getRole());
+        vo.setContent(message.getContent());
+        vo.setReasoningContent(message.getReasoningContent());
+        vo.setMetadata(parseMetadata(message.getMetadata()));
+        vo.setCreatedAt(message.getCreatedAt());
+        return vo;
+    }
+
+    private JsonNode parseMetadata(String raw) {
+        if (!StringUtils.hasText(raw)) {
+            return null;
+        }
+        try {
+            return objectMapper.readTree(raw);
+        } catch (JacksonException e) {
+            // 历史数据损坏不应导致整个消息列表 500，跳过附注即可
+            log.warn("消息 metadata 不是合法 JSON，已忽略：{}", raw);
+            return null;
+        }
+    }
+}

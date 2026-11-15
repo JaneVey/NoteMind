@@ -3,18 +3,19 @@
 --
 -- 目标镜像：pgvector/pgvector:pg16
 -- 数据库名：notemind
--- 最后更新：2026-10-08（按《04-数据库设计规范》重构）
+-- 最后更新：2026-11-15（新增 AI 助手四张表）
 --
 -- 使用方式（二选一）：
 --   1) Docker：docker-compose 将本文件挂载到 /docker-entrypoint-initdb.d/init.sql，
 --      容器首次初始化数据卷时自动执行
 --   2) 手动：createdb notemind && psql -d notemind -f init.sql
 --
--- 本次重构的范围（重要）：
---   ✅ 公共表定稿：sys_user / user_profile / sys_operation_log
---   ⏳ 业务表待设计：笔记、知识库、AI 会话相关表
---       业务表的字段取决于功能细节，将在对应模块开发时连同设计一起定稿。
---       现在提前拍字段，开发时必然要改 —— 改 schema 比写代码贵得多。
+-- 当前建表进度：
+--   ✅ 公共表：sys_user / sys_user_oauth / user_profile / sys_operation_log
+--   ✅ 笔记表：note_notebook / note_folder / note / note_link
+--   ✅ AI 表：ai_config / ai_conversation / ai_message / prompt_shortcut
+--   ⏳ 知识库表待设计：knowledge_base / knowledge_document / knowledge_chunk
+--       字段取决于分块与检索的实现细节，随知识库模块一起定稿。
 --
 -- 本脚本遵循的规范要点：
 --   1. 时间字段一律 TIMESTAMPTZ（跨时区安全；与设计文档保持一致）
@@ -247,14 +248,120 @@ CREATE UNIQUE INDEX uk_note_link_source_target ON note_link (source_note_id, tar
 CREATE INDEX        idx_note_link_user_id      ON note_link (user_id);
 CREATE INDEX        idx_note_link_target       ON note_link (target_note_id);
 
+-- ============================================================
+-- 6. AI 助手模块
+-- ============================================================
+-- 删除策略：四张表全部硬删（见《04-数据库设计规范》4.4）
+-- 不使用 ON DELETE CASCADE：删除会话时其消息由 Service 显式删除
+--
+-- 上下文不绑定在会话上：笔记与知识库是每次请求携带的上下文，
+-- 实际用了什么记录在 ai_message.metadata 里（快照，不是指针），
+-- 因此删笔记、删知识库都不影响历史会话。
+-- 会话只记录「创建入口」与「默认思路范围」，三个入口各自只看自己的列表。
+
+-- 6.1 ai_config 供应商配置
+--     删除策略：硬删
+--     说明：API Key 必须加密存储，读取接口只回显后四位
+CREATE TABLE ai_config (
+    id                BIGSERIAL PRIMARY KEY,
+    user_id           BIGINT       NOT NULL REFERENCES sys_user (id),
+    provider_name     VARCHAR(50)  NOT NULL,
+    display_name      VARCHAR(100) NOT NULL,
+    api_key_encrypted VARCHAR(500) NOT NULL,
+    api_base_url      VARCHAR(500) NOT NULL,
+    chat_model        VARCHAR(100) NOT NULL,
+    embedding_model   VARCHAR(100),
+    is_active         BOOLEAN      NOT NULL DEFAULT FALSE,
+    sort_order        INTEGER      NOT NULL DEFAULT 0,
+    created_at        TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    updated_at        TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+COMMENT ON TABLE  ai_config                   IS 'AI 供应商配置';
+COMMENT ON COLUMN ai_config.provider_name     IS '供应商标识：deepseek / openai / siliconflow / gemini';
+COMMENT ON COLUMN ai_config.api_key_encrypted IS 'AES-GCM 密文；密钥来自环境变量，禁止存明文';
+COMMENT ON COLUMN ai_config.embedding_model   IS '向量模型，知识库模块使用；纯对话场景可为空';
+
+CREATE INDEX idx_ai_config_user_id     ON ai_config (user_id);
+CREATE INDEX idx_ai_config_user_active ON ai_config (user_id, is_active);
+
+-- 6.2 ai_conversation 会话
+--     删除策略：硬删（用户主动删除即永久删除）
+--     说明：origin 决定会话出现在哪个列表：
+--             ASSISTANT 主页 AI 助手 / NOTE 笔记侧边栏 / KNOWLEDGE 知识库页
+--           notebook_id 是笔记侧边栏创建的会话的默认思路范围，可为空。
+--           knowledge_base_id 随知识库模块加入（届时补外键）。
+CREATE TABLE ai_conversation (
+    id            BIGSERIAL PRIMARY KEY,
+    user_id       BIGINT       NOT NULL REFERENCES sys_user (id),
+    title         VARCHAR(255) NOT NULL DEFAULT '新对话',
+    origin        VARCHAR(20)  NOT NULL DEFAULT 'ASSISTANT',
+    notebook_id   BIGINT       REFERENCES note_notebook (id),
+    provider_name VARCHAR(50),
+    model         VARCHAR(100),
+    is_favorite   BOOLEAN      NOT NULL DEFAULT FALSE,
+    message_count INTEGER      NOT NULL DEFAULT 0,
+    token_usage   INTEGER      NOT NULL DEFAULT 0,
+    created_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    updated_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+COMMENT ON TABLE  ai_conversation            IS 'AI 会话';
+COMMENT ON COLUMN ai_conversation.origin     IS '创建入口：ASSISTANT / NOTE / KNOWLEDGE，列表按它分区';
+COMMENT ON COLUMN ai_conversation.notebook_id IS '默认思路范围（笔记侧边栏创建时记当前笔记本）；为空表示无默认范围';
+COMMENT ON COLUMN ai_conversation.provider_name IS '最近一次使用的供应商，用于恢复下拉选中项';
+
+CREATE INDEX idx_ai_conversation_user_id              ON ai_conversation (user_id);
+CREATE INDEX idx_ai_conversation_user_origin_updated  ON ai_conversation (user_id, origin, updated_at DESC);
+CREATE INDEX idx_ai_conversation_notebook_id          ON ai_conversation (notebook_id);
+
+-- 6.3 ai_message 消息
+--     删除策略：硬删（随会话删除，由 Service 显式删除）
+--     说明：reasoning_content 与正文可能一样长，独立成列而不放 metadata
+CREATE TABLE ai_message (
+    id                BIGSERIAL PRIMARY KEY,
+    user_id           BIGINT      NOT NULL REFERENCES sys_user (id),
+    conversation_id   BIGINT      NOT NULL REFERENCES ai_conversation (id),
+    role              VARCHAR(20) NOT NULL,
+    content           TEXT        NOT NULL,
+    reasoning_content TEXT,
+    metadata          JSONB,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+COMMENT ON TABLE  ai_message                   IS 'AI 消息';
+COMMENT ON COLUMN ai_message.role              IS 'user / assistant / system';
+COMMENT ON COLUMN ai_message.reasoning_content IS '思考链；模型未输出思考时为空';
+COMMENT ON COLUMN ai_message.metadata          IS '本轮上下文快照与引用，字段结构见《04-数据库设计规范》5.2';
+
+CREATE INDEX idx_ai_message_user_id      ON ai_message (user_id);
+CREATE INDEX idx_ai_message_conversation ON ai_message (conversation_id, created_at);
+
+-- 6.4 prompt_shortcut Prompt 快捷指令
+--     删除策略：硬删
+--     说明：prompt 中的占位符是 {selection}，不是 {content}
+CREATE TABLE prompt_shortcut (
+    id          BIGSERIAL PRIMARY KEY,
+    user_id     BIGINT       NOT NULL REFERENCES sys_user (id),
+    name        VARCHAR(100) NOT NULL,
+    prompt      TEXT         NOT NULL,
+    description VARCHAR(500),
+    is_preset   BOOLEAN      NOT NULL DEFAULT FALSE,
+    sort_order  INTEGER      NOT NULL DEFAULT 0,
+    is_enabled  BOOLEAN      NOT NULL DEFAULT TRUE,
+    created_at  TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    updated_at  TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+COMMENT ON TABLE  prompt_shortcut           IS 'Prompt 快捷指令';
+COMMENT ON COLUMN prompt_shortcut.is_preset IS '系统预设不可删除';
+
+CREATE INDEX idx_prompt_shortcut_user_id ON prompt_shortcut (user_id);
+
 -- 其余业务表待设计，表名登记（防止命名漂移）：
 --   知识库     knowledge_base       知识库    软删
 --              knowledge_document   文档      软删
 --              knowledge_chunk      知识块    硬删（派生数据，量大）
---   AI         ai_config            供应商配置   硬删
---              ai_conversation      会话         硬删
---              ai_message           消息         硬删
---              prompt_shortcut      快捷指令     硬删
 --
 -- 设计这些表时必须遵守《04-数据库设计规范》，特别注意：
 --   · 所有业务表带 user_id 并建索引（多用户隔离的唯一依据，且每个查询都必须带上它）
@@ -265,7 +372,7 @@ CREATE INDEX        idx_note_link_target       ON note_link (target_note_id);
 --     必须按规范 5.2 节约定的字段名书写
 
 -- ============================================================
--- 6. Redis 中使用的键（不建表，此处登记以便查阅）
+-- 7. Redis 中使用的键（不建表，此处登记以便查阅）
 -- ============================================================
 -- Refresh Token 与限流计数都放 Redis，不建表 —— TTL 天然契合"到期即失效"。
 -- 键的完整定义见《03-系统设计/用户系统设计.md》第七节：
@@ -281,7 +388,7 @@ CREATE INDEX        idx_note_link_target       ON note_link (target_note_id);
 --   与密码同理，Redis 被读走也不能直接使用。
 
 -- ============================================================
--- 7. 种子数据
+-- 8. 种子数据
 -- ============================================================
 -- 默认管理员。密码明文：admin123456
 -- ⚠️ 仅开发环境使用，部署到公网前必须修改

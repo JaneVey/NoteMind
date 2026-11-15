@@ -24,11 +24,13 @@ public class PromptShortcut {
 
     private String description;
 
-    private Boolean isPreset;
+    @TableField("is_preset")
+    private Boolean preset;
 
     private Integer sortOrder;
 
-    private Boolean isEnabled;
+    @TableField("is_enabled")
+    private Boolean enabled;
 
     @TableField(fill = FieldFill.INSERT)
     private OffsetDateTime createdAt;

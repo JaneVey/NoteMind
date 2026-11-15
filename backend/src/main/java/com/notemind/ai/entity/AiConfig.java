@@ -22,7 +22,8 @@ public class AiConfig {
 
     private String displayName;
 
-    private String apiKey;
+    /** AES-GCM 密文，禁止在日志与接口响应中出现 */
+    private String apiKeyEncrypted;
 
     private String apiBaseUrl;
 
@@ -30,7 +31,8 @@ public class AiConfig {
 
     private String embeddingModel;
 
-    private Boolean isActive;
+    @TableField("is_active")
+    private Boolean active;
 
     private Integer sortOrder;
 

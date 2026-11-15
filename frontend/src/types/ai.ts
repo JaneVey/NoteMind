@@ -29,17 +29,21 @@ export interface AiConfig {
   updatedAt: IsoDateTime
 }
 
+/** 会话的创建入口，决定它出现在哪个列表 */
+export type ConversationOrigin = 'ASSISTANT' | 'NOTE' | 'KNOWLEDGE'
+
 /** 会话（数据库 `ai_conversation`）。后端实体叫 `AiConversation`，前端不加 `Ai` 前缀 */
 export interface Conversation {
   id: Id
   userId: Id
   title: string
-  /** 绑定的知识库；为 null 表示普通对话（不检索） */
-  knowledgeBaseId: Id | null
-  providerName: string
-  model: string
-  /** chat 普通对话 / rag 知识库检索增强 */
-  mode: 'chat' | 'rag'
+  /** 创建入口；三个列表各自只看自己的 */
+  origin: ConversationOrigin
+  /** 默认思路范围，仅笔记侧边栏创建的会话有值 */
+  notebookId: Id | null
+  /** 最近一次使用的供应商，用于恢复下拉选中项 */
+  providerName: string | null
+  model: string | null
   isFavorite: boolean
   messageCount: number
   tokenUsage: number
@@ -107,6 +111,10 @@ export interface ChatStreamChunk {
 export interface ChatRequest {
   content: string
   conversationId?: Id
-  /** 指定知识库则走 RAG 检索 */
-  knowledgeBaseId?: Id
+  /** 本次参考的笔记 */
+  noteId?: Id
+  /** 本次的默认思路范围（笔记本）；后端在未显式传时用会话的 notebookId 兜底 */
+  notebookId?: Id
+  /** 选中块内容，有值时优先于整篇笔记 */
+  selection?: string
 }
