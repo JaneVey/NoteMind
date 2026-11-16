@@ -52,6 +52,11 @@ public class NoteServiceImpl implements NoteService {
     }
 
     @Override
+    public List<NoteListItemVO> recent(Long userId, int limit) {
+        return noteMapper.selectRecent(userId, Math.max(1, Math.min(limit, 50)));
+    }
+
+    @Override
     public NoteVO get(Long userId, Long id) {
         return toVO(requireOwned(userId, id));
     }

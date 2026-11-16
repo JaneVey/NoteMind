@@ -12,9 +12,12 @@ import com.notemind.ai.entity.AiMessage;
 import com.notemind.ai.mapper.AiConversationMapper;
 import com.notemind.ai.mapper.AiMessageMapper;
 import com.notemind.ai.model.ConversationOrigin;
+import com.notemind.ai.model.MessageSearchRow;
 import com.notemind.ai.service.ConversationService;
 import com.notemind.ai.vo.ConversationVO;
 import com.notemind.ai.vo.MessageVO;
+import com.notemind.ai.vo.SearchGroupVO;
+import com.notemind.ai.vo.SearchMatchVO;
 import com.notemind.common.exception.BusinessException;
 import com.notemind.common.exception.ErrorCode;
 import com.notemind.note.entity.NoteNotebook;
@@ -26,12 +29,20 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 @Slf4j
 @Service
 @RequiredArgsConstructor
 public class ConversationServiceImpl implements ConversationService {
+
+    /** 单次检索返回的消息条数上限，避免关键词太常见时把整库拉出来 */
+    private static final int SEARCH_LIMIT = 200;
+    private static final int SNIPPET_BEFORE = 24;
+    private static final int SNIPPET_AFTER = 56;
 
     private final AiConversationMapper conversationMapper;
     private final AiMessageMapper messageMapper;
@@ -125,6 +136,64 @@ public class ConversationServiceImpl implements ConversationService {
         return messages.stream().map(this::toMessageVO).toList();
     }
 
+    @Override
+    public List<SearchGroupVO> search(Long userId, String origin, String keyword) {
+        String trimmed = keyword == null ? "" : keyword.trim();
+        if (trimmed.isEmpty()) {
+            return List.of();
+        }
+        ConversationOrigin parsed = ConversationOrigin.parse(origin);
+        List<MessageSearchRow> rows = messageMapper.search(
+                userId, parsed.name(), "%" + escapeLike(trimmed) + "%", SEARCH_LIMIT);
+
+        Map<Long, SearchGroupVO> groups = new LinkedHashMap<>();
+        for (MessageSearchRow row : rows) {
+            SearchMatchVO match = toSearchMatch(row, trimmed);
+            if (match == null) {
+                continue;
+            }
+            SearchGroupVO group = groups.computeIfAbsent(row.getConversationId(), id -> {
+                SearchGroupVO created = new SearchGroupVO();
+                created.setConversationId(id);
+                created.setTitle(row.getTitle());
+                created.setUpdatedAt(row.getUpdatedAt());
+                created.setMatches(new ArrayList<>());
+                return created;
+            });
+            group.getMatches().add(match);
+        }
+        return new ArrayList<>(groups.values());
+    }
+
+    private SearchMatchVO toSearchMatch(MessageSearchRow row, String keyword) {
+        String content = row.getContent() == null ? "" : row.getContent();
+        int index = content.toLowerCase().indexOf(keyword.toLowerCase());
+        if (index < 0) {
+            return null;
+        }
+        int start = Math.max(0, index - SNIPPET_BEFORE);
+        int end = Math.min(content.length(), index + keyword.length() + SNIPPET_AFTER);
+
+        SearchMatchVO vo = new SearchMatchVO();
+        vo.setMessageId(row.getId());
+        vo.setRole(row.getRole());
+        vo.setBefore((start > 0 ? "…" : "") + oneLine(content.substring(start, index)));
+        vo.setKeyword(oneLine(content.substring(index, index + keyword.length())));
+        vo.setAfter(oneLine(content.substring(index + keyword.length(), end))
+                + (end < content.length() ? "…" : ""));
+        vo.setCreatedAt(row.getCreatedAt());
+        return vo;
+    }
+
+    private String oneLine(String value) {
+        return value.replaceAll("\\s+", " ");
+    }
+
+    /** 用户输入的 % 与 _ 是普通字符，不能当成 LIKE 通配符 */
+    private String escapeLike(String value) {
+        return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+    }
+
     private AiConversation requireOwned(Long userId, Long id) {
         AiConversation conversation = conversationMapper.selectOne(
                 new LambdaQueryWrapper<AiConversation>()
@@ -169,6 +238,7 @@ public class ConversationServiceImpl implements ConversationService {
         vo.setContent(message.getContent());
         vo.setReasoningContent(message.getReasoningContent());
         vo.setMetadata(parseMetadata(message.getMetadata()));
+        vo.setReplyToMessageId(message.getReplyToMessageId());
         vo.setCreatedAt(message.getCreatedAt());
         return vo;
     }

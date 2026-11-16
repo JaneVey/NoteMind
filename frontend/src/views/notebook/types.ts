@@ -81,23 +81,3 @@ export interface SortOptionItem {
   label: string
   dividerAfter: boolean
 }
-
-/** AI 会话里的一条消息 */
-export interface ConversationMessage {
-  id: string
-  role: 'user' | 'assistant'
-  content: string
-}
-
-/** AI 会话框 */
-export interface ConversationSession {
-  id: string
-  label: string
-}
-
-/** 对话历史条目 */
-export interface ConversationHistoryItem {
-  id: string
-  title: string
-  time: string
-}

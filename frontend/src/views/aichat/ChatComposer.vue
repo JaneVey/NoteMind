@@ -54,13 +54,12 @@ function onInput(event: Event): void {
   emit('update:modelValue', (event.target as HTMLTextAreaElement).value)
 }
 
-/** Enter 发送，Shift+Enter 换行 */
+/** Enter 发送，Shift+Enter 换行；输入法拼写期间的 Enter 是确认候选词 */
 function onKeydown(event: KeyboardEvent): void {
-  if (event.key !== 'Enter') return
-  if (!event.shiftKey) {
-    event.preventDefault()
-    emit('send')
-  }
+  if (event.key !== 'Enter' || event.shiftKey) return
+  if (event.isComposing) return
+  event.preventDefault()
+  emit('send')
 }
 </script>
 

@@ -46,7 +46,7 @@
           @compositionend="onCompositionEnd"
           @input="onSourceInput"
         />
-        <section v-else class="reading-content" v-html="renderedNoteContent" />
+        <section v-else ref="readingRef" class="reading-content" v-html="renderedNoteContent" />
       </div>
     </article>
   </main>
@@ -89,6 +89,7 @@ const emit = defineEmits<{
 const showFindPanel = ref(false)
 const richEditorRef = ref<HTMLElement | null>(null)
 const sourceEditorRef = ref<HTMLTextAreaElement | null>(null)
+const readingRef = ref<HTMLElement | null>(null)
 /** 输入法组字中：组字过程不写回模型 */
 const composing = ref(false)
 
@@ -254,6 +255,30 @@ watch(() => props.noteId, () => {
 onMounted(() => {
   nextTick(loadRichEditor)
 })
+
+/**
+ * 取当前选中的正文，供侧边栏 AI 作为优先上下文。
+ *
+ * <p>返回 {@code null} 表示选区已经离开正文（例如焦点移到了侧边栏输入框），
+ * 调用方应保留上一次的选中内容；返回空串表示焦点还在正文里但没选中东西，应当清空。
+ * 这两种情况在 {@code window.getSelection()} 里都表现为空，必须区分开。
+ */
+function getSelectedText(): string | null {
+  if (props.viewMode === 'source') {
+    const textarea = sourceEditorRef.value
+    if (!textarea) return ''
+    return textarea.value.slice(textarea.selectionStart, textarea.selectionEnd).trim()
+  }
+
+  const container = props.viewMode === 'writing' ? richEditorRef.value : readingRef.value
+  const selection = window.getSelection()
+  if (!container || !selection || !selection.anchorNode) return ''
+  if (!container.contains(selection.anchorNode)) return null
+  return selection.isCollapsed ? '' : selection.toString().trim()
+}
+
+defineExpose({ getSelectedText })
+
 </script>
 
 <style scoped>

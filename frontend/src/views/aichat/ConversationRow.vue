@@ -21,8 +21,8 @@
       </span>
     </span>
     <span class="chat-row-actions">
-      <button class="chat-row-action" :title="pinned ? '取消置顶' : '置顶聊天'" @click.stop="togglePin">
-        <component :is="pinned ? PinOff : Pin" class="h-[18px] w-[18px]" />
+      <button class="chat-row-action" :title="pinned ? '取消收藏' : '收藏聊天'" @click.stop="togglePin">
+        <component :is="pinned ? StarOff : Star" class="h-[18px] w-[18px]" />
       </button>
       <button class="chat-row-action" title="更多操作" @click.stop="emit('menu', { event: $event, id: conversation.id })">
         <MoreHorizontal class="h-[18px] w-[18px]" />
@@ -33,7 +33,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
-import { MessageCircle, MoreHorizontal, Pin, PinOff } from 'lucide-vue-next'
+import { MessageCircle, MoreHorizontal, Star, StarOff } from 'lucide-vue-next'
 import type { Conversation } from '@/types/ai'
 import type { Id } from '@/types/common'
 
@@ -44,7 +44,7 @@ const props = withDefaults(defineProps<{
   conversation: ConversationSummary
   /** 是否为当前会话（仅展开态侧栏高亮；折叠弹层不传） */
   active?: boolean
-  /** 是否已置顶（决定操作按钮是「置顶」还是「取消置顶」） */
+  /** 是否已收藏（决定操作按钮是「收藏」还是「取消收藏」） */
   pinned?: boolean
   /** 是否参与拖拽排序（仅「聊天」分组可拖拽） */
   draggable?: boolean
@@ -117,7 +117,7 @@ function onDragEnd(): void {
   emit('drag-end')
 }
 
-/** 不可拖拽的行不挂拖拽监听 —— 悬挂标记的「已置顶」分组没有 drop 目标 */
+/** 不可拖拽的行不挂拖拽监听 —— 悬挂标记的「收藏」分组没有 drop 目标 */
 const dragListeners = computed<DragListeners>(() => props.draggable
   ? { dragstart: onDragStart, dragover: onDragOver, drop: onDrop, dragend: onDragEnd }
   : {})

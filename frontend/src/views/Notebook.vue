@@ -48,6 +48,7 @@
 
       <NoteEditor
         v-else
+        ref="noteEditorRef"
         v-model:title="noteTitle"
         v-model:content="noteContent"
         v-model:view-mode="viewMode"
@@ -61,6 +62,9 @@
       v-model:visible="rightPanelVisible"
       :width="rightPanelWidth"
       :note-title="noteTitle"
+      :note-id="activeNoteId"
+      :notebook-id="noteStore.currentNotebookId"
+      :get-selection="getEditorSelection"
       :backlink-notes="backlinkNotes"
       :outgoing-notes="outgoingNotes"
       @resize-start="startRightPanelResize"
@@ -193,6 +197,7 @@
 
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import {
   ArrowUpRight, Check, CloudUpload, Code2, Eye, Notebook as NotebookIcon, PenLine, Pencil,
   Plus, Save, Trash2, X,
@@ -237,6 +242,22 @@ const SAVE_DEBOUNCE_MS = 800
 
 const authStore = useAuthStore()
 const noteStore = useNoteStore()
+const route = useRoute()
+const noteEditorRef = ref<InstanceType<typeof NoteEditor> | null>(null)
+
+/** 从其他页面跳转过来时带 noteId，直接打开那篇笔记（「在笔记中打开」用） */
+async function openNoteFromQuery(): Promise<boolean> {
+  const raw = route.query.noteId
+  const noteId = Array.isArray(raw) ? raw[0] : raw
+  if (!noteId) return false
+  await selectNote(noteId)
+  return true
+}
+
+/** 供侧边栏 AI 取当前选中的正文；null 表示选区已离开正文 */
+function getEditorSelection(): string | null {
+  return noteEditorRef.value?.getSelectedText() ?? null
+}
 const toast = useToast()
 const { confirm } = useConfirm()
 
@@ -966,7 +987,9 @@ onMounted(async () => {
   document.addEventListener('click', clearFolderSelection)
   if (!authStore.isLoggedIn) return
   await noteStore.bootstrap()
-  await selectFirstNote()
+  if (!(await openNoteFromQuery())) {
+    await selectFirstNote()
+  }
 })
 
 // 游客在页面上完成登录后，页面不会重新挂载，需要在这里补一次加载

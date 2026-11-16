@@ -2,7 +2,9 @@ package com.notemind.ai.controller;
 
 import com.notemind.ai.dto.ChatRequest;
 import com.notemind.ai.dto.ChatStreamChunk;
+import com.notemind.ai.dto.RetryRequest;
 import com.notemind.ai.service.ChatService;
+import com.notemind.framework.security.SecurityUtils;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.MediaType;
@@ -31,6 +33,11 @@ public class AiChatController {
 
     @PostMapping(value = "/chat/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public Flux<ChatStreamChunk> stream(@Valid @RequestBody ChatRequest request) {
-        return chatService.stream(request.content());
+        return chatService.stream(SecurityUtils.currentUserId(), request);
+    }
+
+    @PostMapping(value = "/chat/retry", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public Flux<ChatStreamChunk> retry(@Valid @RequestBody RetryRequest request) {
+        return chatService.retry(SecurityUtils.currentUserId(), request);
     }
 }

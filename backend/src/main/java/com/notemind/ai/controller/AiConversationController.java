@@ -6,6 +6,7 @@ import com.notemind.ai.dto.UpdateFavoriteRequest;
 import com.notemind.ai.service.ConversationService;
 import com.notemind.ai.vo.ConversationVO;
 import com.notemind.ai.vo.MessageVO;
+import com.notemind.ai.vo.SearchGroupVO;
 import com.notemind.common.result.Result;
 import com.notemind.framework.security.SecurityUtils;
 import jakarta.validation.Valid;
@@ -37,6 +38,12 @@ public class AiConversationController {
     @PostMapping
     public Result<ConversationVO> create(@Valid @RequestBody CreateConversationRequest request) {
         return Result.success(conversationService.create(SecurityUtils.currentUserId(), request));
+    }
+
+    @GetMapping("/search")
+    public Result<List<SearchGroupVO>> search(@RequestParam("q") String keyword,
+                                              @RequestParam(defaultValue = "ASSISTANT") String origin) {
+        return Result.success(conversationService.search(SecurityUtils.currentUserId(), origin, keyword));
     }
 
     @GetMapping("/{id}/messages")

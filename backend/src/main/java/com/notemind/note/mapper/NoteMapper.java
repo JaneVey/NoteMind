@@ -23,4 +23,7 @@ public interface NoteMapper extends BaseMapper<Note> {
                                          @Param("notebookId") Long notebookId,
                                          @Param("folderId") Long folderId,
                                          @Param("keyword") String keyword);
+
+    /** 最近编辑的笔记，供「把 AI 回答记到笔记」的选择列表使用 */
+    List<NoteListItemVO> selectRecent(@Param("userId") Long userId, @Param("limit") int limit);
 }

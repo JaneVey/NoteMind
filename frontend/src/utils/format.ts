@@ -53,6 +53,27 @@ export function formatRelativeTime(iso: string | null | undefined): string {
 }
 
 /**
+ * 消息时间：今天显示 `HH:mm`，昨天显示 `昨天 HH:mm`，今年显示 `MM-DD`，更早显示完整日期。
+ *
+ * <p>搜索结果里每一句都带时间，用「3 小时前」这种相对时间反而不便于横向比较。
+ */
+export function formatMessageTime(iso: string | null | undefined): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+
+  const now = new Date()
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`
+
+  if (d.getTime() >= startOfToday) return time
+  if (d.getTime() >= startOfToday - 24 * 3600_000) return `昨天 ${time}`
+  if (d.getFullYear() === now.getFullYear()) return `${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
+}
+
+/**
  * 文件大小：`856 B` / `12.3 KB` / `1.2 MB`。
  *
  * <p>按 1024 进制换算但显示成 KB/MB —— 显示 `KiB` 反而让人困惑。

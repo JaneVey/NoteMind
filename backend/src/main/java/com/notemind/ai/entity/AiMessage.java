@@ -30,6 +30,9 @@ public class AiMessage {
     /** 本轮上下文快照与引用，结构见《04-数据库设计规范》5.2 */
     private String metadata;
 
+    /** 助手消息指向它回答的那条用户消息；同一提问的多次回答共享这个值 */
+    private Long replyToMessageId;
+
     @TableField(fill = FieldFill.INSERT)
     private OffsetDateTime createdAt;
 }

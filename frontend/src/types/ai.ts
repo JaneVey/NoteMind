@@ -44,7 +44,8 @@ export interface Conversation {
   /** 最近一次使用的供应商，用于恢复下拉选中项 */
   providerName: string | null
   model: string | null
-  isFavorite: boolean
+  /** 是否收藏。后端属性名不带 is（对应列 is_favorite） */
+  favorite: boolean
   messageCount: number
   tokenUsage: number
   createdAt: IsoDateTime
@@ -70,6 +71,12 @@ export interface ChatMessage {
   /** 引用来源（RAG 模式下才有） */
   citations?: ChunkSourceInfo[]
   createdAt?: IsoDateTime
+  /** 助手消息指向它回答的那条用户消息；同一提问的多次回答共享这个值 */
+  replyToMessageId?: Id
+  /** 仅前端使用：同一提问的多个回答里当前显示的是第几个（从 0 开始） */
+  versionIndex?: number
+  /** 仅前端使用：同一提问共有几个回答 */
+  versionTotal?: number
   /** 仅前端使用的流式状态 */
   streaming?: boolean
   /** 仅前端使用 */
@@ -105,6 +112,24 @@ export interface PromptShortcut {
 export interface ChatStreamChunk {
   type: 'reasoning' | 'content' | 'done' | 'error'
   text: string
+}
+
+/** 搜索命中：关键词被拆成三段，前端直接拼接并高亮中间段 */
+export interface SearchMatch {
+  messageId: Id
+  role: MessageRole
+  before: string
+  keyword: string
+  after: string
+  createdAt: IsoDateTime
+}
+
+/** 按会话聚合的搜索结果 */
+export interface SearchGroup {
+  conversationId: Id
+  title: string
+  updatedAt: IsoDateTime
+  matches: SearchMatch[]
 }
 
 /** 发起流式对话的请求体 */

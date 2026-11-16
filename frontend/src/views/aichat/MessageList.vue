@@ -1,7 +1,13 @@
 <template>
   <section v-if="messages.length" ref="scrollRef" class="flex-1 overflow-y-auto px-8 py-8">
     <div class="mx-auto flex max-w-3xl flex-col gap-5">
-      <MessageItem v-for="message in messages" :key="message.id" :message="message" />
+      <MessageItem
+        v-for="message in messages"
+        :key="message.id"
+        :message="message"
+        @retry="emit('retry', message)"
+        @switch-version="(delta) => emit('switch-version', message, delta)"
+      />
     </div>
   </section>
 
@@ -25,6 +31,11 @@ import MessageItem from './MessageItem.vue'
 
 defineProps<{
   messages: ChatMessage[]
+}>()
+
+const emit = defineEmits<{
+  retry: [message: ChatMessage]
+  'switch-version': [message: ChatMessage, delta: number]
 }>()
 
 /** 滚动容器归本组件所有；父组件通过 ref 调用 scrollToBottom() */

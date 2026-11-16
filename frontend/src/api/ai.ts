@@ -1,12 +1,41 @@
 import request from './request'
-import type { ChatMessage, Conversation } from '@/types/ai'
+import type { ChatMessage, Conversation, ConversationOrigin, SearchGroup } from '@/types/ai'
 import type { Id } from '@/types/common'
 
-export interface CreateConversationRequest { title?: string }
-export function getConversations(): Promise<Conversation[]> { return request.get('/ai/conversations') }
-export function createConversation(data: CreateConversationRequest): Promise<Conversation> { return request.post('/ai/conversation', data) }
-export function deleteConversation(id: Id): Promise<void> { return request.delete(`/ai/conversation/${id}`) }
-export function renameConversation(id: Id, title: string): Promise<void> { return request.put(`/ai/conversation/${id}`, { title }) }
-export function favoriteConversation(id: Id, isFavorite: boolean): Promise<void> { return request.put(`/ai/conversation/${id}/favorite`, { isFavorite }) }
-export function getMessages(conversationId: Id): Promise<ChatMessage[]> { return request.get(`/ai/messages/${conversationId}`) }
+export interface CreateConversationRequest {
+  title?: string
+  origin?: ConversationOrigin
+  notebookId?: Id
+}
+
+export function getConversations(origin: ConversationOrigin): Promise<Conversation[]> {
+  return request.get('/ai/conversations', { params: { origin } })
+}
+
+export function createConversation(data: CreateConversationRequest): Promise<Conversation> {
+  return request.post('/ai/conversations', data)
+}
+
+export function getMessages(conversationId: Id): Promise<ChatMessage[]> {
+  return request.get(`/ai/conversations/${conversationId}/messages`)
+}
+
+export function renameConversation(id: Id, title: string): Promise<Conversation> {
+  return request.patch(`/ai/conversations/${id}`, { title })
+}
+
+export function favoriteConversation(id: Id, favorite: boolean): Promise<Conversation> {
+  return request.patch(`/ai/conversations/${id}/favorite`, { favorite })
+}
+
+export function deleteConversation(id: Id): Promise<void> {
+  return request.delete(`/ai/conversations/${id}`)
+}
+
+/** 按关键词检索消息正文，按会话聚合返回 */
+export function searchConversations(keyword: string, origin: ConversationOrigin): Promise<SearchGroup[]> {
+  return request.get('/ai/conversations/search', { params: { q: keyword, origin } })
+}
+
 export const URL_SEND_CHAT = '/ai/chat/stream'
+export const URL_RETRY_CHAT = '/ai/chat/retry'

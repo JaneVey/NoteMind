@@ -37,6 +37,10 @@ CREATE EXTENSION IF NOT EXISTS vector;   -- 向量检索（pgvector）
 -- 应用层只要有一处忘了规范化，就会产生重复账号。
 CREATE EXTENSION IF NOT EXISTS citext;
 
+-- pg_trgm：三元组相似度索引。搜消息正文用 ILIKE '%关键词%'，
+-- 普通 B-Tree 对前后都带通配符的查询完全用不上，GIN(gin_trgm_ops) 才能加速。
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+
 -- 会话默认时区设为东八区。
 -- 只影响 psql / Navicat 等客户端「默认怎么显示」：时间列一律 TIMESTAMPTZ，
 -- 存的是时间点、不存时区，因此数据本身不受这里影响。
@@ -326,6 +330,7 @@ CREATE TABLE ai_message (
     content           TEXT        NOT NULL,
     reasoning_content TEXT,
     metadata          JSONB,
+    reply_to_message_id BIGINT,
     created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -336,6 +341,10 @@ COMMENT ON COLUMN ai_message.metadata          IS '本轮上下文快照与引�
 
 CREATE INDEX idx_ai_message_user_id      ON ai_message (user_id);
 CREATE INDEX idx_ai_message_conversation ON ai_message (conversation_id, created_at);
+-- 同一条提问的多次回答共享 reply_to_message_id，用于「重新生成」的版本翻页
+CREATE INDEX idx_ai_message_reply_to     ON ai_message (reply_to_message_id);
+-- 全文检索走 ILIKE，需要三元组 GIN 索引；数据量继续增长时改用 pg_jieba + tsvector
+CREATE INDEX idx_ai_message_content_trgm ON ai_message USING GIN (content gin_trgm_ops);
 
 -- 6.4 prompt_shortcut Prompt 快捷指令
 --     删除策略：硬删

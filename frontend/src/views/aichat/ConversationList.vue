@@ -24,8 +24,8 @@
     <div class="sidebar-scroll scrollbar-thin">
       <section class="sidebar-section">
         <div class="section-header">
-          <button class="section-heading-button" title="展开或收起已置顶列表" @click="pinnedExpanded = !pinnedExpanded">
-            <span>已置顶</span>
+          <button class="section-heading-button" title="展开或收起收藏列表" @click="pinnedExpanded = !pinnedExpanded">
+            <span>收藏</span>
             <ChevronDown class="h-4 w-4 transition-transform" :class="pinnedExpanded ? '' : '-rotate-90'" />
           </button>
         </div>
@@ -40,7 +40,7 @@
             @unpin="emit('unpin', $event)"
             @menu="openConversationMenu"
           />
-          <p v-if="!pinnedConversations.length" class="px-4 py-3 text-sm text-zinc-400">暂无置顶聊天</p>
+          <p v-if="!pinnedConversations.length" class="px-4 py-3 text-sm text-zinc-400">暂无收藏聊天</p>
         </template>
       </section>
 
@@ -87,8 +87,6 @@
 
   <ConversationSearchDialog
     v-if="searchDialogVisible"
-    :conversations="conversations"
-    :pinned-conversations="pinnedConversations"
     @close="closeSearchDialog"
     @select="emit('select', $event)"
   />
@@ -139,15 +137,15 @@ import ConversationSearchDialog from './ConversationSearchDialog.vue'
 type ConversationSummary = Pick<Conversation, 'id' | 'title'>
 
 const props = defineProps<{
-  conversations: ConversationSummary[]
-  pinnedConversations: ConversationSummary[]
+  conversations: Conversation[]
+  pinnedConversations: Conversation[]
   activeConversationId: Id
 }>()
 
 const emit = defineEmits<{
   'new-chat': []
   select: [conversation: ConversationSummary]
-  /** 仅切换高亮（右键菜单、置顶/取消置顶的原有副作用），不重置消息与输入框 */
+  /** 仅切换高亮（右键菜单、收藏/取消收藏的原有副作用），不重置消息与输入框 */
   activate: [id: Id]
   pin: [conversation: ConversationSummary]
   unpin: [conversation: ConversationSummary]

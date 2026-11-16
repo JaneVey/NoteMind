@@ -4,6 +4,7 @@ import com.notemind.ai.dto.CreateConversationRequest;
 import com.notemind.ai.dto.UpdateConversationRequest;
 import com.notemind.ai.vo.ConversationVO;
 import com.notemind.ai.vo.MessageVO;
+import com.notemind.ai.vo.SearchGroupVO;
 
 import java.util.List;
 
@@ -22,4 +23,7 @@ public interface ConversationService {
     void delete(Long userId, Long id);
 
     List<MessageVO> messages(Long userId, Long conversationId);
+
+    /** 按关键词检索消息正文，按会话聚合返回 */
+    List<SearchGroupVO> search(Long userId, String origin, String keyword);
 }

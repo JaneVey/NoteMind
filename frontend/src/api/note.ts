@@ -22,6 +22,11 @@ export function getNote(id: Id): Promise<Note> {
   return request.get(`/notes/${id}`)
 }
 
+/** 最近编辑的笔记，用于「把 AI 回答记到笔记」的目标选择 */
+export function getRecentNotes(limit = 10): Promise<NoteListItem[]> {
+  return request.get('/notes/recent', { params: { limit } })
+}
+
 export function createNote(data: CreateNoteRequest): Promise<Note> {
   return request.post('/notes', data)
 }

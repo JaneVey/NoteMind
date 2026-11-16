@@ -4,8 +4,8 @@
     <div class="conversation-options-menu" :style="menuStyle">
       <button class="conversation-menu-option" @click="emit('rename')"><PenLine class="h-5 w-5" />重命名</button>
       <button class="conversation-menu-option" @click="emit('toggle-pin')">
-        <component :is="pinned ? PinOff : Pin" class="h-5 w-5" />
-        {{ pinned ? '取消置顶聊天' : '置顶聊天' }}
+        <component :is="pinned ? StarOff : Star" class="h-5 w-5" />
+        {{ pinned ? '取消收藏' : '收藏' }}
       </button>
       <div class="my-1 border-t border-zinc-100" />
       <button class="conversation-menu-option conversation-menu-delete" @click="emit('remove')"><Trash2 class="h-5 w-5" />删除</button>
@@ -14,10 +14,10 @@
 </template>
 
 <script setup lang="ts">
-import { PenLine, Pin, PinOff, Trash2 } from 'lucide-vue-next'
+import { PenLine, Star, StarOff, Trash2 } from 'lucide-vue-next'
 
 defineProps<{
-  /** 目标会话是否已置顶，决定第二项文案与图标 */
+  /** 目标会话是否已收藏，决定第二项文案与图标 */
   pinned: boolean
   /** 由触发元素位置算好的 fixed 定位样式 */
   menuStyle: Record<string, string>

@@ -1,23 +1,102 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import { createConversation as createConversationApi, deleteConversation as deleteConversationApi, favoriteConversation as favoriteConversationApi, getConversations as fetchConversationsApi, getMessages as getMessagesApi, renameConversation as renameConversationApi } from '@/api/ai'
-import type { ChatMessage, Conversation } from '@/types/ai'
+import * as aiApi from '@/api/ai'
+import type { Conversation, ConversationOrigin } from '@/types/ai'
 import type { Id } from '@/types/common'
 
+/**
+ * 会话列表状态。
+ *
+ * <p>只负责「列表」：消息与流式过程属于 {@code useChat}，不放在全局 store 里 ——
+ * 否则主页与笔记侧边栏同时打开会互相覆盖。
+ *
+ * <p>列表按 {@code origin} 分区，一个页面同一时刻只展示一种入口的会话。
+ */
 export const useAiStore = defineStore('ai', () => {
   const conversations = ref<Conversation[]>([])
-  const currentConversationId = ref<Id | null>(null)
-  const messages = ref<ChatMessage[]>([])
-  const isStreaming = ref(false)
-  async function fetchConversations(): Promise<void> { try { conversations.value = await fetchConversationsApi() } catch { console.error('获取对话列表失败') } }
-  async function createConversation(data: { title?: string }): Promise<Conversation | null> { try { const conversation = await createConversationApi(data); conversations.value.unshift(conversation); currentConversationId.value = conversation.id; messages.value = []; return conversation } catch { console.error('创建对话失败'); return null } }
-  async function deleteConversation(id: Id): Promise<void> { try { await deleteConversationApi(id); conversations.value = conversations.value.filter((item) => item.id !== id); if (currentConversationId.value === id) { currentConversationId.value = null; messages.value = [] } } catch { console.error('删除对话失败') } }
-  async function renameConversation(id: Id, title: string): Promise<void> { try { await renameConversationApi(id, title); const conversation = conversations.value.find((item) => item.id === id); if (conversation) conversation.title = title } catch { console.error('重命名对话失败') } }
-  async function favoriteConversation(id: Id, isFavorite: boolean): Promise<void> { try { await favoriteConversationApi(id, isFavorite); const conversation = conversations.value.find((item) => item.id === id); if (conversation) conversation.isFavorite = isFavorite } catch { console.error('操作失败') } }
-  async function fetchMessages(conversationId: Id): Promise<void> { try { messages.value = await getMessagesApi(conversationId) } catch { console.error('获取消息失败') } }
-  function selectConversation(conversationId: Id): void { currentConversationId.value = conversationId; void fetchMessages(conversationId) }
-  function appendMessage(message: ChatMessage): void { messages.value.push(message) }
-  function updateLastMessage(content: string): void { const last = messages.value.at(-1); if (last) last.content = content }
-  function setStreaming(value: boolean): void { isStreaming.value = value }
-  return { conversations, currentConversationId, messages, isStreaming, fetchConversations, createConversation, deleteConversation, renameConversation, favoriteConversation, fetchMessages, selectConversation, appendMessage, updateLastMessage, setStreaming }
+  const origin = ref<ConversationOrigin>('ASSISTANT')
+  const activeConversationId = ref<Id | null>(null)
+  const loading = ref(false)
+
+  async function load(listOrigin: ConversationOrigin = 'ASSISTANT'): Promise<void> {
+    origin.value = listOrigin
+    loading.value = true
+    try {
+      conversations.value = await aiApi.getConversations(listOrigin)
+    } catch (error) {
+      console.error('获取会话列表失败', error)
+    } finally {
+      loading.value = false
+    }
+  }
+
+  async function create(options?: { title?: string; notebookId?: Id }): Promise<Conversation | null> {
+    try {
+      const conversation = await aiApi.createConversation({ ...options, origin: origin.value })
+      conversations.value.unshift(conversation)
+      activeConversationId.value = conversation.id
+      return conversation
+    } catch (error) {
+      console.error('创建会话失败', error)
+      return null
+    }
+  }
+
+  async function rename(id: Id, title: string): Promise<void> {
+    try {
+      patch(await aiApi.renameConversation(id, title))
+    } catch (error) {
+      console.error('重命名会话失败', error)
+    }
+  }
+
+  async function setFavorite(id: Id, favorite: boolean): Promise<void> {
+    try {
+      patch(await aiApi.favoriteConversation(id, favorite))
+    } catch (error) {
+      console.error('更新收藏失败', error)
+    }
+  }
+
+  async function remove(id: Id): Promise<void> {
+    try {
+      await aiApi.deleteConversation(id)
+      conversations.value = conversations.value.filter((item) => item.id !== id)
+      if (activeConversationId.value === id) {
+        activeConversationId.value = null
+      }
+    } catch (error) {
+      console.error('删除会话失败', error)
+    }
+  }
+
+  /** 拖拽排序只改本地顺序，不持久化 */
+  function reorder(sourceId: Id, targetId: Id): void {
+    const from = conversations.value.findIndex((item) => item.id === sourceId)
+    const to = conversations.value.findIndex((item) => item.id === targetId)
+    if (from === -1 || to === -1) return
+    const [moved] = conversations.value.splice(from, 1)
+    const insertAt = from < to ? to - 1 : to
+    conversations.value.splice(insertAt, 0, moved)
+  }
+
+  function patch(updated: Conversation): void {
+    const index = conversations.value.findIndex((item) => item.id === updated.id)
+    if (index !== -1) {
+      conversations.value[index] = updated
+    }
+  }
+
+  return {
+    conversations,
+    origin,
+    activeConversationId,
+    loading,
+    load,
+    create,
+    rename,
+    setFavorite,
+    remove,
+    reorder,
+  }
 })

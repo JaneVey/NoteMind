@@ -38,6 +38,11 @@ public class NoteController {
                 SecurityUtils.currentUserId(), notebookId, folderId, keyword));
     }
 
+    @GetMapping("/recent")
+    public Result<List<NoteListItemVO>> recent(@RequestParam(defaultValue = "10") int limit) {
+        return Result.success(noteService.recent(SecurityUtils.currentUserId(), limit));
+    }
+
     @GetMapping("/{id}")
     public Result<NoteVO> get(@PathVariable Long id) {
         return Result.success(noteService.get(SecurityUtils.currentUserId(), id));

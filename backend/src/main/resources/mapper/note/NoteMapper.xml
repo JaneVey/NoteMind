@@ -26,5 +26,22 @@
         </if>
         ORDER BY is_pinned DESC, updated_at DESC
     </select>
+    <select id="selectRecent" resultType="com.notemind.note.vo.NoteListItemVO">
+        SELECT id,
+               user_id,
+               notebook_id,
+               folder_id,
+               title,
+               LEFT(content_md, 120) AS excerpt,
+               word_count,
+               is_pinned             AS pinned,
+               created_at,
+               updated_at
+        FROM note
+        WHERE user_id = #{userId}
+          AND is_deleted = FALSE
+        ORDER BY updated_at DESC
+        LIMIT #{limit}
+    </select>
 
 </mapper>

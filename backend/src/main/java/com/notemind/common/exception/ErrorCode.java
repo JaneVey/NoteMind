@@ -53,7 +53,8 @@ public enum ErrorCode {
     // ---------- 5xxx AI ----------
     AI_NOT_CONFIGURED(5001, 400, "尚未配置 AI 模型"),
     AI_CALL_FAILED(5002, 500, "模型调用失败"),
-    AI_CONVERSATION_NOT_FOUND(5003, 404, "对话不存在");
+    AI_CONVERSATION_NOT_FOUND(5003, 404, "对话不存在"),
+    AI_MESSAGE_NOT_FOUND(5004, 404, "消息不存在");
 
     /** 业务码，返回给前端的 {@code Result.code} */
     private final int code;

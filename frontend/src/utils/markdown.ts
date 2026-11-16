@@ -21,7 +21,7 @@ import DOMPurify from 'dompurify'
  */
 const ALLOWED_TAGS = [
   'h1', 'h2', 'h3', 'p', 'br',
-  'strong', 'em', 's', 'code',
+  'strong', 'em', 's', 'code', 'pre',
   'span', 'blockquote', 'ul', 'ol', 'li',
   'mark', 'a',
 ]
@@ -101,18 +101,113 @@ export function renderRichHtml(value: string): string {
 
 /** 阅读模式用：相对上面的版本更宽松，列表项直接产出裸 li */
 export function renderMarkdown(value: string): string {
-  return sanitizeHtml(
-    escapeHtml(value)
-      .replace(/^### (.*)$/gm, '<h3>$1</h3>')
-      .replace(/^## (.*)$/gm, '<h2>$1</h2>')
-      .replace(/^# (.*)$/gm, '<h1>$1</h1>')
-      .replace(/^> (.*)$/gm, '<blockquote>$1</blockquote>')
-      .replace(/^- (.*)$/gm, '<li>$1</li>')
-      .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
-      .replace(/`(.*?)`/g, '<code>$1</code>')
-      .replace(/\n{2,}/g, '</p><p>')
-      .replace(/\n/g, '<br>')
-      .replace(/^/, '<p>')
-      .replace(/$/, '</p>')
-  )
+  if (!value) return ''
+
+  // 按 ``` 切分：偶数段是正文，奇数段是代码块。代码块内不再做任何行内替换，
+  // 否则代码里的 `*`、`_` 会被当成强调标记破坏掉。
+  const segments = value.split('```')
+  const html = segments
+    .map((segment, index) => (index % 2 === 1 ? renderCodeBlock(segment) : renderTextBlock(segment)))
+    .join('')
+  return sanitizeHtml(html)
+}
+
+/** 代码块：首行是语言标识，其余是代码 */
+function renderCodeBlock(segment: string): string {
+  const lines = segment.split('\n')
+  const language = lines[0].trim()
+  const code = lines.slice(1).join('\n').replace(/^\n+/, '').replace(/\n+$/, '')
+  const classAttr = language ? ` class="language-${escapeHtml(language)}"` : ''
+  return `<pre><code${classAttr}>${escapeHtml(code)}</code></pre>`
+}
+
+function renderTextBlock(value: string): string {
+  const lines = escapeHtml(value).trim().split('\n')
+  if (lines.length === 1 && !lines[0]) return ''
+
+  const html: string[] = []
+  let paragraph: string[] = []
+  let bullets: string[] | null = null
+  let numbers: string[] | null = null
+
+  const flushParagraph = (): void => {
+    if (paragraph.length) {
+      html.push(`<p>${paragraph.map(inline).join('<br>')}</p>`)
+      paragraph = []
+    }
+  }
+  const flushBullets = (): void => {
+    if (bullets) {
+      html.push(`<ul>${bullets.map((item) => `<li>${inline(item)}</li>`).join('')}</ul>`)
+      bullets = null
+    }
+  }
+  const flushNumbers = (): void => {
+    if (numbers) {
+      html.push(`<ol>${numbers.map((item) => `<li>${inline(item)}</li>`).join('')}</ol>`)
+      numbers = null
+    }
+  }
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim()
+    if (!line) {
+      flushParagraph()
+      flushBullets()
+      flushNumbers()
+      continue
+    }
+
+    const bullet = line.match(/^[-*] (.*)$/)
+    if (bullet) {
+      flushParagraph()
+      flushNumbers()
+      ;(bullets ??= []).push(bullet[1])
+      continue
+    }
+
+    const numbered = line.match(/^\d+\. (.*)$/)
+    if (numbered) {
+      flushParagraph()
+      flushBullets()
+      ;(numbers ??= []).push(numbered[1])
+      continue
+    }
+
+    const heading = line.match(/^(#{1,3}) (.*)$/)
+    if (heading) {
+      flushParagraph()
+      flushBullets()
+      flushNumbers()
+      const level = heading[1].length
+      html.push(`<h${level}>${inline(heading[2])}</h${level}>`)
+      continue
+    }
+
+    // 文本已先 escapeHtml，所以 `>` 在这里是 `&gt;`
+    if (line.startsWith('&gt; ')) {
+      flushParagraph()
+      flushBullets()
+      flushNumbers()
+      html.push(`<blockquote>${inline(line.slice(5))}</blockquote>`)
+      continue
+    }
+
+    flushBullets()
+    flushNumbers()
+    paragraph.push(line)
+  }
+
+  flushParagraph()
+  flushBullets()
+  flushNumbers()
+  return html.join('')
+}
+
+/** 行内标记。文本已经过 escapeHtml */
+function inline(text: string): string {
+  return text
+    .replace(/`(.*?)`/g, '<code>$1</code>')
+    .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
+    .replace(/\*(.*?)\*/g, '<em>$1</em>')
 }

@@ -13,6 +13,9 @@ public interface NoteService {
 
     List<NoteListItemVO> list(Long userId, Long notebookId, Long folderId, String keyword);
 
+    /** 最近编辑的笔记，供 AI 回答「记到笔记」时选择目标 */
+    List<NoteListItemVO> recent(Long userId, int limit);
+
     NoteVO get(Long userId, Long id);
 
     NoteVO create(Long userId, CreateNoteRequest request);
