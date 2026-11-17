@@ -10,6 +10,7 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
         "com.notemind.note.mapper",
         "com.notemind.knowledge.mapper",
         "com.notemind.ai.mapper",
+        "com.notemind.feedback.mapper",
         "com.notemind.framework.audit"
 })
 public class NoteMindApplication {

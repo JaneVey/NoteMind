@@ -54,6 +54,7 @@ import { useRouter } from 'vue-router'
 import { FileText, SquarePen, X } from 'lucide-vue-next'
 import { createNote, getNote, getRecentNotes, updateNote } from '@/api/note'
 import { getNotebooks } from '@/api/notebook'
+import { useToast } from '@/composables/useToast'
 import { renderMarkdown } from '@/utils/markdown'
 import type { Note, NoteListItem, Notebook } from '@/types/note'
 
@@ -67,6 +68,7 @@ const emit = defineEmits<{
 }>()
 
 const router = useRouter()
+const toast = useToast()
 const recentNotes = ref<NoteListItem[]>([])
 const notebooks = ref<Notebook[]>([])
 const previewNote = ref<Note | null>(null)
@@ -94,9 +96,11 @@ async function appendTo(note: NoteListItem): Promise<void> {
     const current = await getNote(note.id)
     const merged = current.contentMd ? `${current.contentMd}\n\n${props.content}` : props.content
     previewNote.value = await updateNote(note.id, { contentMd: merged })
+    toast.success(`已写入《${previewNote.value.title}》`)
   } catch (error) {
     console.error('写入笔记失败', error)
     errorMessage.value = '写入笔记失败，请重试'
+    toast.error('写入笔记失败，请重试')
   } finally {
     busy.value = false
   }
@@ -116,9 +120,11 @@ async function createNew(): Promise<void> {
       title: buildTitle(),
       contentMd: props.content,
     })
+    toast.success('已新建笔记')
   } catch (error) {
     console.error('新建笔记失败', error)
     errorMessage.value = '新建笔记失败，请重试'
+    toast.error('新建笔记失败，请重试')
   } finally {
     busy.value = false
   }

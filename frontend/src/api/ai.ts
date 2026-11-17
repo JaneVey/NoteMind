@@ -32,6 +32,11 @@ export function deleteConversation(id: Id): Promise<void> {
   return request.delete(`/ai/conversations/${id}`)
 }
 
+/** 批量删除消息（提问与对应回答一起删） */
+export function deleteMessages(conversationId: Id, messageIds: Id[]): Promise<void> {
+  return request.post(`/ai/conversations/${conversationId}/messages/delete`, { messageIds })
+}
+
 /** 按关键词检索消息正文，按会话聚合返回 */
 export function searchConversations(keyword: string, origin: ConversationOrigin): Promise<SearchGroup[]> {
   return request.get('/ai/conversations/search', { params: { q: keyword, origin } })

@@ -42,31 +42,37 @@ export const useAiStore = defineStore('ai', () => {
     }
   }
 
-  async function rename(id: Id, title: string): Promise<void> {
+  async function rename(id: Id, title: string): Promise<boolean> {
     try {
       patch(await aiApi.renameConversation(id, title))
+      return true
     } catch (error) {
       console.error('重命名会话失败', error)
+      return false
     }
   }
 
-  async function setFavorite(id: Id, favorite: boolean): Promise<void> {
+  async function setFavorite(id: Id, favorite: boolean): Promise<boolean> {
     try {
       patch(await aiApi.favoriteConversation(id, favorite))
+      return true
     } catch (error) {
       console.error('更新收藏失败', error)
+      return false
     }
   }
 
-  async function remove(id: Id): Promise<void> {
+  async function remove(id: Id): Promise<boolean> {
     try {
       await aiApi.deleteConversation(id)
       conversations.value = conversations.value.filter((item) => item.id !== id)
       if (activeConversationId.value === id) {
         activeConversationId.value = null
       }
+      return true
     } catch (error) {
       console.error('删除会话失败', error)
+      return false
     }
   }
 

@@ -1,6 +1,7 @@
 package com.notemind.ai.controller;
 
 import com.notemind.ai.dto.CreateConversationRequest;
+import com.notemind.ai.dto.DeleteMessagesRequest;
 import com.notemind.ai.dto.UpdateConversationRequest;
 import com.notemind.ai.dto.UpdateFavoriteRequest;
 import com.notemind.ai.service.ConversationService;
@@ -49,6 +50,13 @@ public class AiConversationController {
     @GetMapping("/{id}/messages")
     public Result<List<MessageVO>> messages(@PathVariable Long id) {
         return Result.success(conversationService.messages(SecurityUtils.currentUserId(), id));
+    }
+
+    @PostMapping("/{id}/messages/delete")
+    public Result<Void> deleteMessages(@PathVariable Long id,
+                                       @Valid @RequestBody DeleteMessagesRequest request) {
+        conversationService.deleteMessages(SecurityUtils.currentUserId(), id, request.messageIds());
+        return Result.success();
     }
 
     @PatchMapping("/{id}")

@@ -7,6 +7,11 @@ export interface InputDialogOptions {
   multiline?: boolean
   allowEmpty?: boolean
   confirmText?: string
+  /**
+   * 提交前的校验。返回错误文案时弹窗保持打开并在原地显示，
+   * 返回 null 表示通过。可以在这里直接执行带副作用的操作（例如创建）。
+   */
+  validate?: (value: string) => string | null | Promise<string | null>
 }
 
 interface InputDialogState extends InputDialogOptions {

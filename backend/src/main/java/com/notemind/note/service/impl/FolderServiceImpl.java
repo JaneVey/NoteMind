@@ -17,6 +17,7 @@ import com.notemind.note.mapper.NoteNotebookMapper;
 import com.notemind.note.service.FolderService;
 import com.notemind.note.vo.FolderVO;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -57,13 +58,14 @@ public class FolderServiceImpl implements FolderService {
     public FolderVO create(Long userId, SaveFolderRequest request) {
         requireNotebook(userId, request.getNotebookId());
         requireParent(userId, request.getParentId(), request.getNotebookId());
+        requireNameAvailable(userId, request.getNotebookId(), request.getParentId(), request.getName(), null);
         NoteFolder folder = new NoteFolder();
         folder.setUserId(userId);
         folder.setNotebookId(request.getNotebookId());
         folder.setParentId(request.getParentId());
         folder.setName(request.getName());
         folder.setSortOrder(request.getSortOrder() == null ? 0 : request.getSortOrder());
-        folderMapper.insert(folder);
+        guardDuplicate(() -> folderMapper.insert(folder));
         return toVO(folder);
     }
 
@@ -71,13 +73,14 @@ public class FolderServiceImpl implements FolderService {
     @Transactional(rollbackFor = Exception.class)
     public FolderVO update(Long userId, Long id, SaveFolderRequest request) {
         NoteFolder folder = requireOwned(userId, id);
+        requireNameAvailable(userId, folder.getNotebookId(), folder.getParentId(), request.getName(), id);
         folder.setName(request.getName());
         if (request.getSortOrder() != null) {
             folder.setSortOrder(request.getSortOrder());
         }
         // strictUpdateFill 只填充 null 字段，从数据库读出的 updatedAt 非 null，不会自动刷新
         folder.setUpdatedAt(OffsetDateTime.now());
-        folderMapper.updateById(folder);
+        guardDuplicate(() -> folderMapper.updateById(folder));
         return toVO(folder);
     }
 
@@ -99,11 +102,13 @@ public class FolderServiceImpl implements FolderService {
                 throw new BusinessException(ErrorCode.PARAM_INVALID, "移动后文件夹层级不能超过 5 层");
             }
         }
-        folderMapper.update(null, new LambdaUpdateWrapper<NoteFolder>()
+        // 移动后要和目标目录下的同级文件夹比较，否则会挪出一对同名目录
+        requireNameAvailable(userId, folder.getNotebookId(), parentId, folder.getName(), id);
+        guardDuplicate(() -> folderMapper.update(null, new LambdaUpdateWrapper<NoteFolder>()
                 .eq(NoteFolder::getId, id)
                 .eq(NoteFolder::getUserId, userId)
                 .set(NoteFolder::getParentId, parentId)
-                .set(NoteFolder::getUpdatedAt, OffsetDateTime.now()));
+                .set(NoteFolder::getUpdatedAt, OffsetDateTime.now())));
         return toVO(folderMapper.selectById(id));
     }
 
@@ -212,6 +217,46 @@ public class FolderServiceImpl implements FolderService {
             throw new BusinessException(ErrorCode.PARAM_INVALID, "文件夹层级不能超过 5 层");
         }
         return parent;
+    }
+
+    /**
+     * 同一笔记本、同一父目录下不允许重名。
+     *
+     * <p>@TableLogic 会让 selectCount 自动排除已删除的文件夹，
+     * 所以删掉同名文件夹后可以重新创建。
+     *
+     * @param excludeId 重命名或移动时排除自身
+     */
+    private void requireNameAvailable(Long userId, Long notebookId, Long parentId,
+                                      String name, Long excludeId) {
+        LambdaQueryWrapper<NoteFolder> query = new LambdaQueryWrapper<NoteFolder>()
+                .eq(NoteFolder::getUserId, userId)
+                .eq(NoteFolder::getNotebookId, notebookId)
+                .eq(NoteFolder::getName, name);
+        if (parentId == null) {
+            query.isNull(NoteFolder::getParentId);
+        } else {
+            query.eq(NoteFolder::getParentId, parentId);
+        }
+        if (excludeId != null) {
+            query.ne(NoteFolder::getId, excludeId);
+        }
+        Long count = folderMapper.selectCount(query);
+        if (count != null && count > 0) {
+            throw new BusinessException(ErrorCode.FOLDER_NAME_EXISTS);
+        }
+    }
+
+    /**
+     * 数据库唯一索引是最后一道防线：前置检查在并发下可能同时通过，
+     * 这里把唯一冲突翻译成业务错误，避免用户看到「服务器内部错误」。
+     */
+    private void guardDuplicate(Runnable action) {
+        try {
+            action.run();
+        } catch (DuplicateKeyException e) {
+            throw new BusinessException(ErrorCode.FOLDER_NAME_EXISTS);
+        }
     }
 
     /** 文件夹自身所在的层级，根层为 1。 */

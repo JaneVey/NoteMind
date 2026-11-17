@@ -716,14 +716,25 @@ async function removeNotebook(notebook: Notebook): Promise<void> {
 }
 
 async function openCreateFolder(): Promise<void> {
-  const name = await inputDialog.open({ title: '新建文件夹', placeholder: '文件夹名称' })
-  if (name === null) return
-  const folder = await noteStore.createFolder(name, selectedFolderId.value ?? null)
-  if (!folder) {
-    toast.error(noteStore.error ?? '创建失败')
-    return
+  let created = false
+  const name = await inputDialog.open({
+    title: '新建文件夹',
+    placeholder: '文件夹名称',
+    // 重名等问题留在弹窗里让用户改，不关闭流程
+    validate: async (value) => {
+      const folder = await noteStore.createFolder(value, selectedFolderId.value ?? null)
+      if (folder) {
+        created = true
+        return null
+      }
+      return noteStore.errorCode === 3006
+        ? '已存在同名文件夹'
+        : (noteStore.error ?? '创建失败').replace(/^[^：]+：/, '')
+    },
+  })
+  if (name !== null && created) {
+    toast.success('文件夹已创建')
   }
-  toast.success('文件夹已创建')
 }
 
 async function removeNote(noteId: Id): Promise<void> {
@@ -906,22 +917,28 @@ async function renameNote(noteId: Id): Promise<void> {
 async function renameFolder(folderId: Id): Promise<void> {
   const folder = noteStore.folders.find((item) => item.id === folderId)
   if (!folder) return
+  let renamed = false
   const name = await inputDialog.open({
     title: '重命名文件夹',
     placeholder: '文件夹名称',
     initialValue: folder.name,
+    validate: async (value) => {
+      const ok = await noteStore.renameFolder(folderId, {
+        notebookId: folder.notebookId,
+        name: value,
+      })
+      if (ok) {
+        renamed = true
+        return null
+      }
+      return noteStore.errorCode === 3006
+        ? '已存在同名文件夹'
+        : (noteStore.error ?? '重命名失败').replace(/^[^：]+：/, '')
+    },
   })
-  if (name === null) return
-
-  const ok = await noteStore.renameFolder(folderId, {
-    notebookId: folder.notebookId,
-    name,
-  })
-  if (!ok) {
-    toast.error(noteStore.error ?? '重命名失败')
-    return
+  if (name !== null && renamed) {
+    toast.success('文件夹已重命名')
   }
-  toast.success('文件夹已重命名')
 }
 
 let stopSideResize: (() => void) | null = null

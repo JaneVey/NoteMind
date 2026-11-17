@@ -40,6 +40,8 @@
               v-for="message in visibleMessages"
               :key="message.id"
               :message="message"
+              :latest="message.id === latestAssistantId"
+              :deletable="false"
               @retry="chat.retry(message)"
               @switch-version="(delta) => chat.switchVersion(message, delta)"
             />
@@ -151,6 +153,13 @@ const conversationHistoryRef = ref<HTMLElement | null>(null)
 const { isOpen: showConversationHistory, toggle: toggleConversationHistory, close: closeConversationHistory } = useDropdown(conversationHistoryRef)
 
 const conversations = computed(() => aiStore.conversations)
+const latestAssistantId = computed<Id | null>(() => {
+  for (let i = visibleMessages.value.length - 1; i >= 0; i -= 1) {
+    const message = visibleMessages.value[i]
+    if (message.role === 'assistant') return message.id ?? null
+  }
+  return null
+})
 const activeConversationTitle = computed(() => {
   const active = conversations.value.find((item) => item.id === aiStore.activeConversationId)
   return active?.title ?? '新对话'

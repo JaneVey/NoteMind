@@ -137,6 +137,26 @@ public class ConversationServiceImpl implements ConversationService {
     }
 
     @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void deleteMessages(Long userId, Long conversationId, List<Long> messageIds) {
+        requireOwned(userId, conversationId);
+        if (messageIds == null || messageIds.isEmpty()) {
+            return;
+        }
+        int deleted = messageMapper.delete(new LambdaQueryWrapper<AiMessage>()
+                .eq(AiMessage::getUserId, userId)
+                .eq(AiMessage::getConversationId, conversationId)
+                .in(AiMessage::getId, messageIds));
+        if (deleted > 0) {
+            conversationMapper.update(null, new LambdaUpdateWrapper<AiConversation>()
+                    .eq(AiConversation::getId, conversationId)
+                    .eq(AiConversation::getUserId, userId)
+                    .setSql("message_count = GREATEST(message_count - {0}, 0)", deleted)
+                    .set(AiConversation::getUpdatedAt, OffsetDateTime.now()));
+        }
+    }
+
+    @Override
     public List<SearchGroupVO> search(Long userId, String origin, String keyword) {
         String trimmed = keyword == null ? "" : keyword.trim();
         if (trimmed.isEmpty()) {

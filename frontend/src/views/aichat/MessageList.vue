@@ -5,8 +5,13 @@
         v-for="message in messages"
         :key="message.id"
         :message="message"
+        :latest="message.id === latestMessageId"
+        :selectable="selectable"
+        :selected="selectedIds?.has(String(message.id)) ?? false"
         @retry="emit('retry', message)"
         @switch-version="(delta) => emit('switch-version', message, delta)"
+        @toggle-select="emit('toggle-select', message)"
+        @enter-selection="emit('enter-selection', message)"
       />
     </div>
   </section>
@@ -27,15 +32,27 @@
 <script setup lang="ts">
 import { nextTick, ref } from 'vue'
 import type { ChatMessage } from '@/types/ai'
+import type { Id } from '@/types/common'
 import MessageItem from './MessageItem.vue'
 
-defineProps<{
+const props = withDefaults(defineProps<{
   messages: ChatMessage[]
-}>()
+  /** 最新一条回答的 id：它的工具栏常驻 */
+  latestMessageId?: Id | null
+  /** 多选删除模式 */
+  selectable?: boolean
+  selectedIds?: Set<string>
+}>(), {
+  latestMessageId: null,
+  selectable: false,
+  selectedIds: undefined,
+})
 
 const emit = defineEmits<{
   retry: [message: ChatMessage]
   'switch-version': [message: ChatMessage, delta: number]
+  'toggle-select': [message: ChatMessage]
+  'enter-selection': [message: ChatMessage]
 }>()
 
 /** 滚动容器归本组件所有；父组件通过 ref 调用 scrollToBottom() */

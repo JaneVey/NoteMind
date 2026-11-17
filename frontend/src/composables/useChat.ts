@@ -172,15 +172,34 @@ export function useChat(options: UseChatOptions = {}) {
     )
   }
 
+  /** 老回答没有 reply_to_message_id，按 id 往前找最近的一条用户消息 */
+  function findReplyToId(message: ChatMessage): Id | null {
+    if (message.replyToMessageId != null) {
+      return message.replyToMessageId
+    }
+    const index = messages.value.findIndex((item) => item.id === message.id)
+    for (let i = index - 1; i >= 0; i -= 1) {
+      const item = messages.value[i]
+      if (item.role === 'user' && typeof item.id === 'number') {
+        return item.id
+      }
+    }
+    return null
+  }
+
   /** 重新生成：旧回答保留，新回答作为同一提问的下一个版本 */
   function retry(message: ChatMessage): void {
     if (streaming.value) return
     const conversationId = activeConversationId.value
     // 只有服务端返回过的消息才有真实 id，本地流式消息不能重试
-    if (conversationId == null || typeof message.id !== 'number' || message.replyToMessageId == null) {
+    if (conversationId == null || typeof message.id !== 'number') {
       return
     }
-    const groupKey = String(message.replyToMessageId)
+    const replyToId = findReplyToId(message)
+    if (replyToId == null) {
+      return
+    }
+    const groupKey = String(replyToId)
 
     errorMessage.value = ''
     messages.value.push({
@@ -189,7 +208,7 @@ export function useChat(options: UseChatOptions = {}) {
       content: '',
       reasoningContent: '',
       streaming: true,
-      replyToMessageId: message.replyToMessageId,
+      replyToMessageId: replyToId,
     })
     const reply = messages.value[messages.value.length - 1]
 

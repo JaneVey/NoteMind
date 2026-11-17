@@ -171,6 +171,29 @@ CREATE INDEX idx_sys_operation_log_user_id    ON sys_operation_log (user_id);
 CREATE INDEX idx_sys_operation_log_module     ON sys_operation_log (module);
 CREATE INDEX idx_sys_operation_log_created_at ON sys_operation_log (created_at DESC);
 
+-- 4.1 sys_feedback 用户反馈
+--     删除策略：硬删
+--     说明：不绑定具体业务。target_type + target_id 指向被反馈的对象
+--           （如 ai_message:12、document:5），以后任何模块都能复用。
+CREATE TABLE sys_feedback (
+    id          BIGSERIAL PRIMARY KEY,
+    user_id     BIGINT       NOT NULL REFERENCES sys_user (id),
+    target_type VARCHAR(30)  NOT NULL,
+    target_id   BIGINT,
+    category    VARCHAR(50)  NOT NULL,
+    content     TEXT,
+    created_at  TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+COMMENT ON TABLE  sys_feedback             IS '用户反馈（通用，不限于 AI）';
+COMMENT ON COLUMN sys_feedback.target_type IS '被反馈对象类型：ai_message / note / document ...';
+COMMENT ON COLUMN sys_feedback.target_id   IS '被反馈对象 id；对象已删除时仍保留记录';
+COMMENT ON COLUMN sys_feedback.category    IS '系统预设的反馈分类，见 FeedbackCategory';
+COMMENT ON COLUMN sys_feedback.content     IS '用户补充说明，可为空';
+
+CREATE INDEX idx_sys_feedback_user_id ON sys_feedback (user_id);
+CREATE INDEX idx_sys_feedback_target  ON sys_feedback (target_type, target_id);
+
 -- ============================================================
 -- 5. 笔记模块
 -- ============================================================
@@ -213,6 +236,10 @@ CREATE TABLE note_folder (
 CREATE INDEX idx_note_folder_user_id     ON note_folder (user_id);
 CREATE INDEX idx_note_folder_notebook_id ON note_folder (notebook_id);
 CREATE INDEX idx_note_folder_parent_id   ON note_folder (parent_id);
+-- 同一父目录下不允许重名；软删的记录不参与，所以删掉后可以重建同名
+CREATE UNIQUE INDEX uk_note_folder_name
+    ON note_folder (notebook_id, COALESCE(parent_id, 0), name)
+    WHERE is_deleted = FALSE;
 
 -- 5.3 note 笔记
 --     删除策略：软删

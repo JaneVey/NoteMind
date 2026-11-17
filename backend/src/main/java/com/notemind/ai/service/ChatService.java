@@ -155,10 +155,25 @@ public class ChatService {
                 .eq(AiMessage::getId, request.messageId())
                 .eq(AiMessage::getUserId, userId)
                 .eq(AiMessage::getConversationId, request.conversationId()));
-        if (target == null || !"assistant".equals(target.getRole()) || target.getReplyToMessageId() == null) {
+        if (target == null || !"assistant".equals(target.getRole())) {
             throw new BusinessException(ErrorCode.AI_MESSAGE_NOT_FOUND);
         }
+        // 版本分组是后加的字段：早于该字段的回答没有 reply_to_message_id，
+        // 按 id 往前找最近的那条用户消息作为它的提问
         Long userMessageId = target.getReplyToMessageId();
+        if (userMessageId == null) {
+            AiMessage previousUser = messageMapper.selectOne(new LambdaQueryWrapper<AiMessage>()
+                    .eq(AiMessage::getUserId, userId)
+                    .eq(AiMessage::getConversationId, target.getConversationId())
+                    .eq(AiMessage::getRole, "user")
+                    .lt(AiMessage::getId, target.getId())
+                    .orderByDesc(AiMessage::getId)
+                    .last("LIMIT 1"));
+            if (previousUser == null) {
+                throw new BusinessException(ErrorCode.AI_MESSAGE_NOT_FOUND);
+            }
+            userMessageId = previousUser.getId();
+        }
         AiMessage userMessage = messageMapper.selectOne(new LambdaQueryWrapper<AiMessage>()
                 .eq(AiMessage::getId, userMessageId)
                 .eq(AiMessage::getUserId, userId));
