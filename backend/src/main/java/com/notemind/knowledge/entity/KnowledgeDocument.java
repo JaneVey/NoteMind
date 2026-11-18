@@ -34,6 +34,8 @@ public class KnowledgeDocument {
 
     private String chunkStatus;
 
+    private Integer chunkCount;
+
     private String errorMessage;
 
     private OffsetDateTime importedAt;
@@ -43,4 +45,8 @@ public class KnowledgeDocument {
 
     @TableField(fill = FieldFill.INSERT_UPDATE)
     private OffsetDateTime updatedAt;
+
+    @TableLogic
+    @TableField("is_deleted")
+    private Boolean deleted;
 }

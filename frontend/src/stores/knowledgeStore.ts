@@ -1,6 +1,16 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import { createKnowledgeBase as createBaseApi, deleteDocument as deleteDocApi, deleteKnowledgeBase as deleteBaseApi, getDocuments as fetchDocsApi, getKnowledgeBases as fetchBasesApi, reparseDocument as reparseDocApi, uploadDocument as uploadDocApi } from '@/api/knowledge'
+import { ApiError } from '@/api/request'
+import {
+  createKnowledgeBase as createBaseApi,
+  deleteDocument as deleteDocApi,
+  deleteKnowledgeBase as deleteBaseApi,
+  getDocuments as fetchDocsApi,
+  getKnowledgeBases as fetchBasesApi,
+  reparseDocument as reparseDocApi,
+  updateKnowledgeBase as updateBaseApi,
+  uploadDocument as uploadDocApi,
+} from '@/api/knowledge'
 import type { Id } from '@/types/common'
 import type { KnowledgeBase, KnowledgeDocument } from '@/types/knowledge'
 
@@ -10,14 +20,142 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
   const documents = ref<KnowledgeDocument[]>([])
   const currentDocument = ref<KnowledgeDocument | null>(null)
   const loading = ref(false)
-  async function fetchKnowledgeBases(): Promise<void> { loading.value = true; try { knowledgeBases.value = await fetchBasesApi() } catch { console.error('获取知识库列表失败') } finally { loading.value = false } }
-  async function createKnowledgeBase(data: { name: string; description?: string }): Promise<KnowledgeBase | null> { try { const base = await createBaseApi(data); knowledgeBases.value.push(base); return base } catch { console.error('创建知识库失败'); return null } }
-  async function deleteKnowledgeBase(id: Id): Promise<void> { try { await deleteBaseApi(id); knowledgeBases.value = knowledgeBases.value.filter((item) => item.id !== id); if (currentKbId.value === id) { currentKbId.value = null; documents.value = [] } } catch { console.error('删除知识库失败') } }
-  function selectKnowledgeBase(id: Id): void { currentKbId.value = id; void fetchDocuments(id) }
-  async function fetchDocuments(id: Id): Promise<void> { loading.value = true; try { documents.value = await fetchDocsApi(id) } catch { console.error('获取文档列表失败') } finally { loading.value = false } }
-  async function uploadDocument(id: Id, file: File): Promise<KnowledgeDocument | null> { try { const document = await uploadDocApi(id, file); documents.value.push(document); return document } catch { console.error('上传失败'); return null } }
-  async function deleteDocument(id: Id): Promise<void> { try { await deleteDocApi(id); documents.value = documents.value.filter((item) => item.id !== id) } catch { console.error('删除失败') } }
-  async function reparseDocument(id: Id): Promise<void> { try { await reparseDocApi(id); const document = documents.value.find((item) => item.id === id); if (document) document.chunkStatus = 'processing' } catch { console.error('重新解析失败') } }
-  function backToList(): void { currentKbId.value = null; documents.value = [] }
-  return { knowledgeBases, currentKbId, documents, currentDocument, loading, fetchKnowledgeBases, createKnowledgeBase, deleteKnowledgeBase, selectKnowledgeBase, fetchDocuments, uploadDocument, deleteDocument, reparseDocument, backToList }
+  /** 最近一次失败的业务错误码，供调用方区分「知识库非空」这类分支 */
+  const errorCode = ref<number | null>(null)
+
+  function captureError(cause: unknown): void {
+    errorCode.value = cause instanceof ApiError ? cause.code : null
+  }
+
+  async function fetchKnowledgeBases(): Promise<void> {
+    loading.value = true
+    try {
+      knowledgeBases.value = await fetchBasesApi()
+    } catch (error) {
+      captureError(error)
+      console.error('获取知识库列表失败', error)
+    } finally {
+      loading.value = false
+    }
+  }
+
+  async function createKnowledgeBase(data: { name: string; description?: string; icon?: string }): Promise<KnowledgeBase | null> {
+    errorCode.value = null
+    try {
+      const base = await createBaseApi(data)
+      knowledgeBases.value = [base, ...knowledgeBases.value]
+      return base
+    } catch (error) {
+      captureError(error)
+      console.error('创建知识库失败', error)
+      return null
+    }
+  }
+
+  async function updateKnowledgeBase(id: Id, data: { name?: string; description?: string; icon?: string }): Promise<boolean> {
+    errorCode.value = null
+    try {
+      const updated = await updateBaseApi(id, data)
+      const index = knowledgeBases.value.findIndex((item) => item.id === id)
+      if (index !== -1) {
+        knowledgeBases.value[index] = updated
+      }
+      return true
+    } catch (error) {
+      captureError(error)
+      console.error('更新知识库失败', error)
+      return false
+    }
+  }
+
+  /** @param force 非空知识库默认会被拒绝；force 时连同文档与知识块一起处理 */
+  async function deleteKnowledgeBase(id: Id, force = false): Promise<boolean> {
+    errorCode.value = null
+    try {
+      await deleteBaseApi(id, force)
+      knowledgeBases.value = knowledgeBases.value.filter((item) => item.id !== id)
+      if (currentKbId.value === id) {
+        currentKbId.value = null
+        documents.value = []
+      }
+      return true
+    } catch (error) {
+      captureError(error)
+      console.error('删除知识库失败', error)
+      return false
+    }
+  }
+
+  function selectKnowledgeBase(id: Id): void {
+    currentKbId.value = id
+  }
+
+  async function fetchDocuments(id: Id): Promise<void> {
+    loading.value = true
+    try {
+      documents.value = await fetchDocsApi(id)
+    } catch (error) {
+      captureError(error)
+      console.error('获取文档列表失败', error)
+    } finally {
+      loading.value = false
+    }
+  }
+
+  async function uploadDocument(id: Id, file: File): Promise<KnowledgeDocument | null> {
+    try {
+      const document = await uploadDocApi(id, file)
+      documents.value.push(document)
+      return document
+    } catch (error) {
+      captureError(error)
+      console.error('上传失败', error)
+      return null
+    }
+  }
+
+  async function deleteDocument(id: Id): Promise<void> {
+    try {
+      await deleteDocApi(id)
+      documents.value = documents.value.filter((item) => item.id !== id)
+    } catch (error) {
+      captureError(error)
+      console.error('删除失败', error)
+    }
+  }
+
+  async function reparseDocument(id: Id): Promise<void> {
+    try {
+      await reparseDocApi(id)
+      const document = documents.value.find((item) => item.id === id)
+      if (document) document.chunkStatus = 'processing'
+    } catch (error) {
+      captureError(error)
+      console.error('重新解析失败', error)
+    }
+  }
+
+  function backToList(): void {
+    currentKbId.value = null
+    documents.value = []
+  }
+
+  return {
+    knowledgeBases,
+    currentKbId,
+    documents,
+    currentDocument,
+    loading,
+    errorCode,
+    fetchKnowledgeBases,
+    createKnowledgeBase,
+    updateKnowledgeBase,
+    deleteKnowledgeBase,
+    selectKnowledgeBase,
+    fetchDocuments,
+    uploadDocument,
+    deleteDocument,
+    reparseDocument,
+    backToList,
+  }
 })

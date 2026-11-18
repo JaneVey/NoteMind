@@ -3,19 +3,18 @@
 --
 -- 目标镜像：pgvector/pgvector:pg16
 -- 数据库名：notemind
--- 最后更新：2026-11-15（新增 AI 助手四张表）
+-- 最后更新：2026-11-18（新增知识库三张表）
 --
 -- 使用方式（二选一）：
 --   1) Docker：docker-compose 将本文件挂载到 /docker-entrypoint-initdb.d/init.sql，
 --      容器首次初始化数据卷时自动执行
 --   2) 手动：createdb notemind && psql -d notemind -f init.sql
 --
--- 当前建表进度：
---   ✅ 公共表：sys_user / sys_user_oauth / user_profile / sys_operation_log
+-- 当前建表进度（全部业务表已定稿）：
+--   ✅ 公共表：sys_user / sys_user_oauth / user_profile / sys_operation_log / sys_feedback
 --   ✅ 笔记表：note_notebook / note_folder / note / note_link
 --   ✅ AI 表：ai_config / ai_conversation / ai_message / prompt_shortcut
---   ⏳ 知识库表待设计：knowledge_base / knowledge_document / knowledge_chunk
---       字段取决于分块与检索的实现细节，随知识库模块一起定稿。
+--   ✅ 知识库表：knowledge_base / knowledge_document / knowledge_chunk
 --
 -- 本脚本遵循的规范要点：
 --   1. 时间字段一律 TIMESTAMPTZ（跨时区安全；与设计文档保持一致）
@@ -394,21 +393,100 @@ COMMENT ON COLUMN prompt_shortcut.is_preset IS '系统预设不可删除';
 
 CREATE INDEX idx_prompt_shortcut_user_id ON prompt_shortcut (user_id);
 
--- 其余业务表待设计，表名登记（防止命名漂移）：
---   知识库     knowledge_base       知识库    软删
---              knowledge_document   文档      软删
---              knowledge_chunk      知识块    硬删（派生数据，量大）
+-- ============================================================
+-- 7. 知识库模块
+-- ============================================================
+-- 删除策略：knowledge_base / knowledge_document 软删；knowledge_chunk 硬删（派生数据、量大）
+-- 不使用 ON DELETE CASCADE：删除知识库时文档与知识块的处置由 Service 显式决定
 --
--- 设计这些表时必须遵守《04-数据库设计规范》，特别注意：
+-- 文档处理状态机：pending → processing → done | failed
+-- 上传接口立即返回，解析、分块与向量化走后台任务，前端轮询状态
+
+-- 7.1 knowledge_base 知识库
+--     删除策略：软删
+CREATE TABLE knowledge_base (
+    id          BIGSERIAL PRIMARY KEY,
+    user_id     BIGINT       NOT NULL REFERENCES sys_user (id),
+    name        VARCHAR(255) NOT NULL,
+    description VARCHAR(1000),
+    icon        VARCHAR(500) NOT NULL DEFAULT '📚',
+    sort_order  INTEGER      NOT NULL DEFAULT 0,
+    is_deleted  BOOLEAN      NOT NULL DEFAULT FALSE,
+    created_at  TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    updated_at  TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+COMMENT ON TABLE knowledge_base IS '知识库';
+
+CREATE INDEX idx_knowledge_base_user_id      ON knowledge_base (user_id);
+CREATE INDEX idx_knowledge_base_user_updated ON knowledge_base (user_id, updated_at DESC);
+
+-- 7.2 knowledge_document 文档
+--     删除策略：软删
+--     说明：note_id 只在「笔记加入知识库」时有值；raw_content 保存解析后的纯文本，
+--           换分块策略或换 Embedding 模型时可以直接重建，不必重新解析原文件
+CREATE TABLE knowledge_document (
+    id                BIGSERIAL PRIMARY KEY,
+    user_id           BIGINT       NOT NULL REFERENCES sys_user (id),
+    knowledge_base_id BIGINT       NOT NULL REFERENCES knowledge_base (id),
+    note_id           BIGINT       REFERENCES note (id),
+    file_name         VARCHAR(500) NOT NULL,
+    file_type         VARCHAR(20)  NOT NULL,
+    file_size         BIGINT       NOT NULL DEFAULT 0,
+    storage_path      VARCHAR(500),
+    raw_content       TEXT,
+    chunk_status      VARCHAR(20)  NOT NULL DEFAULT 'pending',
+    chunk_count       INTEGER      NOT NULL DEFAULT 0,
+    error_message     VARCHAR(1000),
+    imported_at       TIMESTAMPTZ,
+    is_deleted        BOOLEAN      NOT NULL DEFAULT FALSE,
+    created_at        TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    updated_at        TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+COMMENT ON TABLE  knowledge_document              IS '知识库文档';
+COMMENT ON COLUMN knowledge_document.file_type     IS '扩展名：pdf / md / txt';
+COMMENT ON COLUMN knowledge_document.storage_path  IS 'MinIO 对象键；由笔记导入时为空';
+COMMENT ON COLUMN knowledge_document.raw_content   IS '解析后的纯文本；列表接口不返回';
+COMMENT ON COLUMN knowledge_document.chunk_status  IS 'pending / processing / done / failed';
+COMMENT ON COLUMN knowledge_document.error_message IS '处理失败时的原因';
+
+CREATE INDEX idx_knowledge_document_user_id ON knowledge_document (user_id);
+CREATE INDEX idx_knowledge_document_base    ON knowledge_document (knowledge_base_id, is_deleted);
+CREATE INDEX idx_knowledge_document_status  ON knowledge_document (chunk_status);
+
+-- 7.3 knowledge_chunk 知识块
+--     删除策略：硬删（可从 raw_content 重新分块生成）
+--     说明：knowledge_base_id 是冗余列，检索时按知识库过滤可以省一次 join；
+--           向量索引暂不建（规范 6.1），数据量上来后再换 HNSW
+CREATE TABLE knowledge_chunk (
+    id                BIGSERIAL PRIMARY KEY,
+    user_id           BIGINT      NOT NULL REFERENCES sys_user (id),
+    document_id       BIGINT      NOT NULL REFERENCES knowledge_document (id),
+    knowledge_base_id BIGINT      NOT NULL REFERENCES knowledge_base (id),
+    chunk_index       INTEGER     NOT NULL,
+    chunk_content     TEXT        NOT NULL,
+    chunk_token_count INTEGER     NOT NULL DEFAULT 0,
+    embedding         VECTOR(1024),
+    source_info       JSONB,
+    created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+COMMENT ON TABLE  knowledge_chunk              IS '知识块（RAG 检索的最小单位）';
+COMMENT ON COLUMN knowledge_chunk.embedding    IS '向量，维度必须与 Embedding 模型一致（bge-m3 = 1024）';
+COMMENT ON COLUMN knowledge_chunk.source_info  IS '引用溯源，字段结构见《04-数据库设计规范》5.2';
+
+CREATE UNIQUE INDEX uk_knowledge_chunk_doc_index ON knowledge_chunk (document_id, chunk_index);
+CREATE INDEX idx_knowledge_chunk_user_id ON knowledge_chunk (user_id);
+CREATE INDEX idx_knowledge_chunk_base    ON knowledge_chunk (knowledge_base_id);
+
+-- 业务表已全部设计完成。新增表时必须遵守《04-数据库设计规范》，特别注意：
 --   · 所有业务表带 user_id 并建索引（多用户隔离的唯一依据，且每个查询都必须带上它）
 --   · 不使用 ON DELETE CASCADE
 --   · 每张表注释中声明删除策略
---   · knowledge_chunk.embedding 类型为 VECTOR(1024)
---   · knowledge_chunk.source_info 与 ai_message.metadata 的 JSONB 结构
---     必须按规范 5.2 节约定的字段名书写
 
 -- ============================================================
--- 7. Redis 中使用的键（不建表，此处登记以便查阅）
+-- 8. Redis 中使用的键（不建表，此处登记以便查阅）
 -- ============================================================
 -- Refresh Token 与限流计数都放 Redis，不建表 —— TTL 天然契合"到期即失效"。
 -- 键的完整定义见《03-系统设计/用户系统设计.md》第七节：
@@ -424,7 +502,7 @@ CREATE INDEX idx_prompt_shortcut_user_id ON prompt_shortcut (user_id);
 --   与密码同理，Redis 被读走也不能直接使用。
 
 -- ============================================================
--- 8. 种子数据
+-- 9. 种子数据
 -- ============================================================
 -- 默认管理员。密码明文：admin123456
 -- ⚠️ 仅开发环境使用，部署到公网前必须修改

@@ -51,6 +51,8 @@ public enum ErrorCode {
     DOCUMENT_NEED_OCR(4004, 400, "该文件无文本层，需 OCR（暂不支持）"),
     DOCUMENT_UNSUPPORTED_TYPE(4005, 400, "不支持的文件类型"),
 
+    KNOWLEDGE_BASE_NOT_EMPTY(4006, 400, "知识库下还有文档，无法删除"),
+
     // ---------- 5xxx AI ----------
     AI_NOT_CONFIGURED(5001, 400, "尚未配置 AI 模型"),
     AI_CALL_FAILED(5002, 500, "模型调用失败"),

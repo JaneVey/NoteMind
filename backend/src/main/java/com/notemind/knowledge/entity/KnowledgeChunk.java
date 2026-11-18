@@ -16,11 +16,11 @@ public class KnowledgeChunk {
     @TableId(type = IdType.AUTO)
     private Long id;
 
+    private Long userId;
+
     private Long documentId;
 
     private Long knowledgeBaseId;
-
-    private Long noteId;
 
     private Integer chunkIndex;
 

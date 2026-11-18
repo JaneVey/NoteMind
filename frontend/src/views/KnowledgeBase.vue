@@ -3,7 +3,7 @@
     <!-- 知识库列表 - resizable -->
     <aside
       ref="listRef"
-      :style="{ width: listVisible ? listWidth + 'px' : '0px' }"
+      :style="{ width: listVisible ? effectiveListWidth + 'px' : '0px' }"
       :class="[
         'flex min-w-0 shrink-0 flex-col bg-[#fdfdfc]',
         listVisible ? 'border-r border-zinc-100' : 'overflow-hidden border-0'
@@ -26,13 +26,15 @@
       <section class="px-3 pb-3">
         <div class="space-y-1">
           <button
-            v-for="base in personalBases"
+            v-for="base in knowledgeBases"
             :key="base.id"
             class="base-row"
-            :class="activeBaseId === base.id ? 'base-row-active' : ''"
+            :class="currentKbId === base.id ? 'base-row-active' : ''"
             @click="selectBase(base.id)"
           >
-            <Folder class="h-[18px] w-[18px] fill-[#a9dfcf] text-[#74c6af]" />
+            <span class="flex h-[22px] w-[22px] shrink-0 items-center justify-center">
+              <NotebookGlyph :icon="base.icon" size="sm" />
+            </span>
             <span class="truncate">{{ base.name }}</span>
           </button>
         </div>
@@ -51,7 +53,7 @@
       <!-- 知识库详情 - resizable -->
       <section
         ref="detailRef"
-        :style="{ width: detailWidth + 'px' }"
+        :style="{ width: effectiveDetailWidth + 'px' }"
         class="flex shrink-0 flex-col border-r border-zinc-100 bg-white"
       >
         <header class="relative border-b border-zinc-100 px-4 pb-5" :class="!listVisible ? 'pt-14' : 'pt-8'">
@@ -63,23 +65,29 @@
           >
             <PanelLeftOpen class="h-[18px] w-[18px]" />
           </button>
-          <button class="kb-icon absolute right-4 top-3" title="更多操作">
-            <MoreHorizontal class="h-[18px] w-[18px]" />
-          </button>
+          <div ref="moreMenuRef" class="absolute right-4 top-3">
+            <button class="kb-icon" title="更多操作" @click="toggleMoreMenu">
+              <MoreHorizontal class="h-[18px] w-[18px]" />
+            </button>
+            <div v-if="showMoreMenu" class="base-menu">
+              <button @click="renameBase"><PenLine class="h-4 w-4" />重命名</button>
+              <button class="base-menu-delete" @click="removeBase"><Trash2 class="h-4 w-4" />删除</button>
+            </div>
+          </div>
           <div class="flex items-center gap-5">
             <div class="knowledge-cover">
-              <FileText class="h-12 w-12 fill-white text-white" />
+              <NotebookGlyph :icon="activeBase?.icon ?? null" size="lg" />
             </div>
             <div class="min-w-0">
-              <h1 class="truncate text-[24px] font-semibold text-zinc-800">{{ activeBase.name }}</h1>
-              <p class="mt-3 text-[15px] text-zinc-400">{{ activeBase.type }}</p>
+              <h1 class="truncate text-[24px] font-semibold text-zinc-800">{{ activeBase?.name || '未选择知识库' }}</h1>
+              <p class="mt-3 text-[15px] text-zinc-400">{{ activeBase?.description || '个人知识库' }}</p>
             </div>
           </div>
         </header>
 
         <div class="flex items-center justify-between px-4 py-4">
           <div class="text-[15px] font-semibold text-zinc-800">
-            内容<span class="text-zinc-800">({{ activeBase.count }})</span>
+            内容<span class="text-zinc-800">({{ activeBase?.documentCount ?? 0 }})</span>
           </div>
           <div class="flex items-center gap-2 text-zinc-400">
             <button class="kb-mini-icon" title="搜索内容">
@@ -96,28 +104,23 @@
 
         <div class="flex-1 overflow-y-auto px-3">
           <button
-            v-for="item in activeBase.contents"
+            v-for="item in documents"
             :key="item.id"
             class="content-row"
-            @click="selectedContent = item"
+            @click="selectedDocument = item"
           >
             <FileText class="h-9 w-9 shrink-0 text-[#67b89e]" />
             <span class="min-w-0 flex-1 text-left">
-              <span class="block truncate text-[15px] font-medium text-zinc-700">{{ item.name }}</span>
-              <span class="mt-1 block text-[13px] text-zinc-400">{{ item.meta }}</span>
+              <span class="block truncate text-[15px] font-medium text-zinc-700">{{ item.fileName }}</span>
+              <span class="mt-1 block text-[13px] text-zinc-400">{{ item.fileType.toUpperCase() }} · {{ formatFileSize(item.fileSize) }}</span>
             </span>
-            <span
-              class="rounded-full px-2 py-0.5 text-xs"
-              :class="item.status === '完成'
-                ? 'bg-[#e8f6ef] text-[#3f8d69]'
-                : 'bg-zinc-100 text-zinc-400'"
-            >
-              {{ item.status }}
+            <span class="rounded-full px-2 py-0.5 text-xs" :class="statusClass(item.chunkStatus)">
+              {{ statusLabel(item.chunkStatus) }}
             </span>
           </button>
 
           <div class="py-8 text-center text-sm text-zinc-300">
-            {{ showImportHint ? '支持 Markdown、PDF、Word、PPT、图片等资料导入。' : '没有更多内容了' }}
+            {{ emptyHint }}
           </div>
         </div>
       </section>
@@ -126,7 +129,7 @@
       <div class="side-panel-resizer" @mousedown.prevent="startResize('detail', $event)" />
 
       <!-- Q&A 问答区 -->
-      <main class="relative flex min-w-0 flex-1 flex-col bg-[#fdfdfc]">
+      <main class="relative flex flex-1 flex-col bg-[#fdfdfc]" :style="{ minWidth: qaMinWidth }">
       <header class="flex h-14 items-center justify-end gap-3 px-5 text-zinc-500">
         <button class="kb-icon" title="新建内容">
           <FilePlus2 class="h-[18px] w-[18px]" />
@@ -141,12 +144,8 @@
           <MessageSquareMore class="h-5 w-5" />
         </div>
         <p class="text-[16px] text-zinc-400">
-          {{ selectedContent ? `基于「${selectedContent.name}」提问` : '基于知识库问答' }}
+          {{ selectedDocument ? `基于「${selectedDocument.fileName}」提问` : '基于知识库问答' }}
         </p>
-        <div v-if="selectedContent" class="mt-5 w-full max-w-md rounded-lg border border-zinc-100 bg-white p-4 text-left text-sm text-zinc-500 shadow-sm">
-          <div class="mb-2 font-medium text-zinc-700">引用来源预览</div>
-          <p>{{ selectedContent.citation }}</p>
-        </div>
       </section>
 
       <div class="w-full shrink-0 px-8 pt-10 pb-2">
@@ -187,38 +186,23 @@
 
     </div>
 
-    <Dialog v-model:open="showCreateDialog">
-      <DialogContent class="sm:max-w-[400px]">
-        <DialogHeader>
-          <DialogTitle>创建知识库</DialogTitle>
-        </DialogHeader>
-        <div class="space-y-3 py-2">
-          <Input v-model="newBaseName" placeholder="知识库名称" />
-          <textarea
-            v-model="newBaseType"
-            rows="3"
-            class="w-full resize-none rounded-md border border-input px-3 py-2 text-sm outline-none focus:ring-1 focus:ring-ring"
-            placeholder="描述，例如：个人知识库"
-          />
-        </div>
-        <div class="flex justify-end gap-2">
-          <Button variant="outline" @click="showCreateDialog = false">取消</Button>
-          <Button :disabled="!newBaseName.trim()" @click="createBase">创建</Button>
-        </div>
-      </DialogContent>
-    </Dialog>
+    <KnowledgeBaseCreateDialog
+      v-model:visible="showCreateDialog"
+      :submitting="creating"
+      @submit="createBase"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { storeToRefs } from 'pinia'
 import {
   ArrowDownUp,
   ChevronDown,
   Clock,
   FilePlus2,
   FileText,
-  Folder,
   MessageSquareMore,
   MoreHorizontal,
   PanelLeftClose,
@@ -226,29 +210,67 @@ import {
   Paperclip,
   PenLine,
   Plus,
-  Scissors,
   Search,
   Send,
-  Upload,
+  Trash2,
 } from 'lucide-vue-next'
-import Button from '@/components/ui/Button.vue'
-import Dialog from '@/components/ui/Dialog.vue'
-import DialogContent from '@/components/ui/DialogContent.vue'
-import DialogHeader from '@/components/ui/DialogHeader.vue'
-import DialogTitle from '@/components/ui/DialogTitle.vue'
-import Input from '@/components/ui/Input.vue'
+import KnowledgeBaseCreateDialog from './knowledge/KnowledgeBaseCreateDialog.vue'
+import NotebookGlyph from './notebook/NotebookGlyph.vue'
+import { useConfirm } from '@/composables/useConfirm'
+import { useDropdown } from '@/composables/useDropdown'
+import { useInputDialog } from '@/composables/useInputDialog'
+import { useToast } from '@/composables/useToast'
+import { useKnowledgeStore } from '@/stores/knowledgeStore'
+import { formatFileSize } from '@/utils/format'
+import type { Id } from '@/types/common'
+import type { DocumentStatus, KnowledgeDocument } from '@/types/knowledge'
 
-interface KnowledgeContent { id: string; name: string; meta: string; status: string; citation: string }
-interface PrototypeKnowledgeBase { id: string; name: string; type: string; count: number; contents: KnowledgeContent[] }
 type ResizeTarget = 'list' | 'detail'
 
-const activeBaseId = ref('project')
-const selectedContent = ref<KnowledgeContent | null>(null)
+const kbStore = useKnowledgeStore()
+const { knowledgeBases, currentKbId, documents } = storeToRefs(kbStore)
+const toast = useToast()
+const { confirm } = useConfirm()
+const inputDialog = useInputDialog()
+
+const selectedDocument = ref<KnowledgeDocument | null>(null)
 const ragQuestion = ref('')
 const showCreateDialog = ref(false)
+const creating = ref(false)
 const showImportHint = ref(false)
-const newBaseName = ref('')
-const newBaseType = ref('')
+const moreMenuRef = ref<HTMLElement | null>(null)
+const { isOpen: showMoreMenu, toggle: toggleMoreMenu, close: closeMoreMenu } = useDropdown(moreMenuRef)
+
+const activeBase = computed(() => knowledgeBases.value.find((item) => item.id === currentKbId.value) ?? null)
+
+const emptyHint = computed(() => {
+  if (showImportHint.value) {
+    return '支持 Markdown、PDF 等资料导入'
+  }
+  if (!activeBase.value) {
+    return '先在左侧创建或选择一个知识库'
+  }
+  if (!documents.value.length) {
+    return '还没有文档'
+  }
+  return '没有更多内容了'
+})
+
+onMounted(async () => {
+  // 窗口本来就窄时先收起列表，把空间让给问答区；展开按钮仍在右上角
+  if (window.innerWidth < 1100) {
+    listVisible.value = false
+  }
+  window.addEventListener('resize', onViewportResize)
+  await kbStore.fetchKnowledgeBases()
+  if (currentKbId.value == null && knowledgeBases.value.length) {
+    currentKbId.value = knowledgeBases.value[0].id
+  }
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('resize', onViewportResize)
+})
 
 // --- 推拉 & 折叠 ---
 const LIST_MIN = 180
@@ -263,6 +285,17 @@ const rightWrapper = ref(null)
 const listVisible = ref(true)
 const listWidth = ref(320)
 const detailWidth = ref(480)
+
+// 窗口变窄时压缩两侧面板，保证右侧问答区不被挤成一条缝
+const viewportWidth = ref(typeof window === 'undefined' ? 1440 : window.innerWidth)
+const compact = computed(() => viewportWidth.value < 1280)
+const effectiveListWidth = computed(() => (compact.value ? Math.min(listWidth.value, 220) : listWidth.value))
+const effectiveDetailWidth = computed(() => (compact.value ? Math.min(detailWidth.value, 340) : detailWidth.value))
+const qaMinWidth = computed(() => (compact.value ? '300px' : '360px'))
+
+function onViewportResize(): void {
+  viewportWidth.value = window.innerWidth
+}
 
 function toggleList() {
   listVisible.value = !listVisible.value
@@ -356,87 +389,109 @@ function startResize(type: ResizeTarget, event: MouseEvent) {
   window.addEventListener('mouseup', stopResize)
 }
 
-const personalBases = ref<PrototypeKnowledgeBase[]>([
-  { id: 'java', name: 'Java知识库', type: '个人知识库', count: 9, contents: [] },
-  { id: 'graduate', name: '毕设资料库', type: '个人知识库', count: 15, contents: [] },
-  { id: 'paper', name: '论文库', type: '个人知识库', count: 6, contents: [] },
-  { id: 'interview', name: '求职知识库', type: '个人知识库', count: 8, contents: [] },
-  {
-    id: 'project',
-    name: '项目复盘库',
-    type: '个人知识库',
-    count: 3,
-    contents: [
-      {
-        id: 'novel',
-        name: '小说网站项目复盘.md',
-        meta: 'Markdown | 7/9',
-        status: '完成',
-        citation: '来源：小说网站项目复盘.md / 后端链路 / JWT 鉴权设计',
-      },
-      {
-        id: 'rag',
-        name: 'RAG系统架构设计.pdf',
-        meta: 'PDF | 7/8',
-        status: '解析中',
-        citation: '来源：RAG系统架构设计.pdf / 文档处理流程',
-      },
-      {
-        id: 'speech',
-        name: '项目面试表达.docx',
-        meta: 'Word | 7/8',
-        status: '完成',
-        citation: '来源：项目面试表达.docx / 自我介绍 / 项目亮点',
-      },
-    ],
-  },
-])
+const STATUS_LABELS: Record<DocumentStatus, string> = {
+  pending: '待处理',
+  processing: '解析中',
+  done: '完成',
+  failed: '失败',
+}
 
-const activeBase = computed(() => {
-  const current = personalBases.value.find((item) => item.id === activeBaseId.value)
-  if (current?.contents.length) return current
-  return {
-    ...(current || personalBases.value[0]),
-    contents: [
-      {
-        id: `${current?.id || 'base'}-doc-1`,
-        name: `${current?.name || '知识库'}导入说明.md`,
-        meta: 'Markdown | 7/21',
-        status: '待处理',
-        citation: '来源将在 RAG 回答中以文档名和章节形式展示。',
-      },
-    ],
-  }
-})
+function statusLabel(status: DocumentStatus): string {
+  return STATUS_LABELS[status] ?? status
+}
 
-function selectBase(id: string) {
-  activeBaseId.value = id
-  selectedContent.value = null
+function statusClass(status: DocumentStatus): string {
+  if (status === 'done') return 'bg-[#e8f6ef] text-[#3f8d69]'
+  if (status === 'failed') return 'bg-red-50 text-red-500'
+  return 'bg-zinc-100 text-zinc-400'
+}
+
+function selectBase(id: Id): void {
+  kbStore.selectKnowledgeBase(id)
+  selectedDocument.value = null
   showImportHint.value = false
+  closeMoreMenu()
 }
 
-function createBase() {
-  const name = newBaseName.value.trim()
-  if (!name) return
-  const id = `base-${Date.now()}`
-  personalBases.value.push({
-    id,
-    name,
-    type: newBaseType.value.trim() || '个人知识库',
-    count: 0,
-    contents: [],
+async function createBase(payload: { name: string; icon: string; description: string }): Promise<void> {
+  if (creating.value) return
+  creating.value = true
+  try {
+    const base = await kbStore.createKnowledgeBase({
+      name: payload.name,
+      icon: payload.icon,
+      description: payload.description || undefined,
+    })
+    if (!base) {
+      toast.error('创建知识库失败')
+      return
+    }
+    currentKbId.value = base.id
+    selectedDocument.value = null
+    showCreateDialog.value = false
+    toast.success('知识库已创建')
+  } finally {
+    creating.value = false
+  }
+}
+
+async function renameBase(): Promise<void> {
+  closeMoreMenu()
+  const base = activeBase.value
+  if (!base) return
+  const name = await inputDialog.open({
+    title: '重命名知识库',
+    placeholder: '知识库名称',
+    initialValue: base.name,
+    validate: async (value) => {
+      const ok = await kbStore.updateKnowledgeBase(base.id, { name: value })
+      return ok ? null : '重命名失败，请重试'
+    },
   })
-  activeBaseId.value = id
-  showCreateDialog.value = false
-  newBaseName.value = ''
-  newBaseType.value = ''
+  if (name !== null) {
+    toast.success('知识库已重命名')
+  }
 }
 
-function askQuestion() {
-  const question = ragQuestion.value.trim()
-  if (!question) return
-  selectedContent.value = selectedContent.value || activeBase.value.contents[0] || null
-  ragQuestion.value = ''
+async function removeBase(): Promise<void> {
+  closeMoreMenu()
+  const base = activeBase.value
+  if (!base) return
+
+  const confirmed = await confirm({
+    title: '删除知识库',
+    message: `确定删除「${base.name}」吗？`,
+    confirmText: '删除',
+    danger: true,
+  })
+  if (!confirmed) return
+
+  if (await kbStore.deleteKnowledgeBase(base.id)) {
+    toast.success('知识库已删除')
+    currentKbId.value = knowledgeBases.value[0]?.id ?? null
+    return
+  }
+
+  if (kbStore.errorCode === 4006) {
+    const force = await confirm({
+      title: '知识库非空',
+      message: '里面还有文档，删除后文档与知识块会一并清除，且不可恢复。',
+      confirmText: '一并删除',
+      danger: true,
+      severe: true,
+    })
+    if (force && await kbStore.deleteKnowledgeBase(base.id, true)) {
+      toast.success('知识库已删除')
+      currentKbId.value = knowledgeBases.value[0]?.id ?? null
+    }
+    return
+  }
+  toast.error('删除知识库失败')
+}
+
+function askQuestion(): void {
+  if (!ragQuestion.value.trim()) return
+  toast.info('知识库问答将在检索接入后可用')
 }
 </script>
 
@@ -449,6 +504,44 @@ function askQuestion() {
   border-radius: 6px;
   color: #71717a;
   transition: background-color 0.18s ease, color 0.18s ease;
+}
+
+.base-menu {
+  position: absolute;
+  z-index: 30;
+  top: 36px;
+  right: 0;
+  width: 140px;
+  overflow: hidden;
+  border: 1px solid #e7e7e7;
+  border-radius: 9px;
+  background: #ffffff;
+  padding: 4px;
+  box-shadow: 0 10px 26px rgba(24, 24, 27, 0.14);
+}
+
+.base-menu button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  border-radius: 5px;
+  padding: 8px 9px;
+  text-align: left;
+  font-size: 13px;
+  color: #3f3f46;
+}
+
+.base-menu button:hover {
+  background: #f4f4f5;
+}
+
+.base-menu-delete {
+  color: #dc2626;
+}
+
+.base-menu-delete:hover {
+  background: #fef2f2;
 }
 
 .kb-icon {
