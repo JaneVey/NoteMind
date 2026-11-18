@@ -2,6 +2,7 @@ package com.notemind.knowledge.controller;
 
 import com.notemind.common.result.Result;
 import com.notemind.framework.security.SecurityUtils;
+import com.notemind.knowledge.dto.ReorderKnowledgeBaseRequest;
 import com.notemind.knowledge.dto.SaveKnowledgeBaseRequest;
 import com.notemind.knowledge.dto.UpdateKnowledgeBaseRequest;
 import com.notemind.knowledge.service.KnowledgeBaseService;
@@ -28,8 +29,14 @@ public class KnowledgeBaseController {
     private final KnowledgeBaseService knowledgeBaseService;
 
     @GetMapping
-    public Result<List<KnowledgeBaseVO>> list() {
-        return Result.success(knowledgeBaseService.list(SecurityUtils.currentUserId()));
+    public Result<List<KnowledgeBaseVO>> list(@RequestParam(required = false) String keyword) {
+        return Result.success(knowledgeBaseService.list(SecurityUtils.currentUserId(), keyword));
+    }
+
+    @PatchMapping("/order")
+    public Result<Void> reorder(@Valid @RequestBody ReorderKnowledgeBaseRequest request) {
+        knowledgeBaseService.reorder(SecurityUtils.currentUserId(), request.ids());
+        return Result.success();
     }
 
     @PostMapping

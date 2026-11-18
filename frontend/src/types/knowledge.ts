@@ -26,6 +26,13 @@ export interface KnowledgeBase {
  */
 export type DocumentStatus = 'pending' | 'processing' | 'done' | 'failed'
 
+/** 创建/编辑知识库时提交的字段 */
+export interface KnowledgeBasePayload {
+  name: string
+  icon: string
+  description: string
+}
+
 /** 知识库文档（数据库 `knowledge_document`） */
 export interface KnowledgeDocument {
   id: Id

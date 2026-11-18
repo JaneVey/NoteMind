@@ -15,6 +15,7 @@ import com.notemind.knowledge.mapper.KnowledgeDocumentMapper;
 import com.notemind.knowledge.service.KnowledgeBaseService;
 import com.notemind.knowledge.vo.KnowledgeBaseVO;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -31,21 +32,39 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
     private final KnowledgeChunkMapper chunkMapper;
 
     @Override
-    public List<KnowledgeBaseVO> list(Long userId) {
-        return knowledgeBaseMapper.selectVoList(userId);
+    public List<KnowledgeBaseVO> list(Long userId, String keyword) {
+        String pattern = StringUtils.hasText(keyword) ? "%" + escapeLike(keyword.trim()) + "%" : null;
+        return knowledgeBaseMapper.selectVoList(userId, pattern);
+    }
+
+    @Override
+    @Transactional(rollbackFor = Exception.class)
+    public void reorder(Long userId, List<Long> ids) {
+        if (ids == null || ids.isEmpty()) {
+            return;
+        }
+        for (int index = 0; index < ids.size(); index++) {
+            knowledgeBaseMapper.update(null, new LambdaUpdateWrapper<KnowledgeBase>()
+                    .eq(KnowledgeBase::getId, ids.get(index))
+                    .eq(KnowledgeBase::getUserId, userId)
+                    .set(KnowledgeBase::getSortOrder, index));
+        }
     }
 
     @Override
     @Transactional(rollbackFor = Exception.class)
     public KnowledgeBaseVO create(Long userId, SaveKnowledgeBaseRequest request) {
+        String name = request.getName().trim();
+        requireNameAvailable(userId, name, null);
+
         KnowledgeBase base = new KnowledgeBase();
         base.setUserId(userId);
-        base.setName(request.getName().trim());
+        base.setName(name);
         base.setDescription(request.getDescription());
         // 数据库虽然有默认值，但 insert 后实体不会回填，创建响应就会带 null
         base.setIcon(StringUtils.hasText(request.getIcon()) ? request.getIcon() : "📚");
         base.setSortOrder(request.getSortOrder() == null ? 0 : request.getSortOrder());
-        knowledgeBaseMapper.insert(base);
+        guardDuplicate(() -> knowledgeBaseMapper.insert(base));
 
         KnowledgeBaseVO vo = toVO(base);
         vo.setDocumentCount(0);
@@ -66,7 +85,9 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
             if (request.getName().isBlank()) {
                 throw new BusinessException(ErrorCode.PARAM_INVALID, "知识库名称不能为空");
             }
-            wrapper.set(KnowledgeBase::getName, request.getName().trim());
+            String name = request.getName().trim();
+            requireNameAvailable(userId, name, id);
+            wrapper.set(KnowledgeBase::getName, name);
             changed = true;
         }
         if (request.getDescription() != null) {
@@ -85,7 +106,7 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
         }
         if (changed) {
             wrapper.set(KnowledgeBase::getUpdatedAt, OffsetDateTime.now());
-            knowledgeBaseMapper.update(null, wrapper);
+            guardDuplicate(() -> knowledgeBaseMapper.update(null, wrapper));
         }
 
         KnowledgeBase updated = requireOwned(userId, id);
@@ -122,6 +143,33 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
             }
         }
         knowledgeBaseMapper.deleteById(id);
+    }
+
+    private void requireNameAvailable(Long userId, String name, Long excludeId) {
+        LambdaQueryWrapper<KnowledgeBase> query = new LambdaQueryWrapper<KnowledgeBase>()
+                .eq(KnowledgeBase::getUserId, userId)
+                .eq(KnowledgeBase::getName, name);
+        if (excludeId != null) {
+            query.ne(KnowledgeBase::getId, excludeId);
+        }
+        Long count = knowledgeBaseMapper.selectCount(query);
+        if (count != null && count > 0) {
+            throw new BusinessException(ErrorCode.KNOWLEDGE_BASE_NAME_EXISTS);
+        }
+    }
+
+    /** 数据库唯一索引是最后一道防线：并发下前置检查可能同时通过 */
+    private void guardDuplicate(Runnable action) {
+        try {
+            action.run();
+        } catch (DuplicateKeyException e) {
+            throw new BusinessException(ErrorCode.KNOWLEDGE_BASE_NAME_EXISTS);
+        }
+    }
+
+    /** 用户输入的 % 与 _ 是普通字符，不能当成 LIKE 通配符 */
+    private String escapeLike(String value) {
+        return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
     }
 
     private KnowledgeBase requireOwned(Long userId, Long id) {

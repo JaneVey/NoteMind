@@ -8,6 +8,7 @@ import {
   getDocuments as fetchDocsApi,
   getKnowledgeBases as fetchBasesApi,
   reparseDocument as reparseDocApi,
+  reorderKnowledgeBases as reorderBasesApi,
   updateKnowledgeBase as updateBaseApi,
   uploadDocument as uploadDocApi,
 } from '@/api/knowledge'
@@ -27,15 +28,33 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
     errorCode.value = cause instanceof ApiError ? cause.code : null
   }
 
-  async function fetchKnowledgeBases(): Promise<void> {
+  async function fetchKnowledgeBases(keyword?: string): Promise<void> {
     loading.value = true
     try {
-      knowledgeBases.value = await fetchBasesApi()
+      knowledgeBases.value = await fetchBasesApi(keyword)
     } catch (error) {
       captureError(error)
       console.error('获取知识库列表失败', error)
     } finally {
       loading.value = false
+    }
+  }
+
+  /** 拖拽排序：先本地重排，失败再拉一次列表还原 */
+  async function reorderKnowledgeBases(ids: Id[]): Promise<boolean> {
+    const byId = new Map(knowledgeBases.value.map((item) => [String(item.id), item]))
+    const ordered = ids.map((id) => byId.get(String(id))).filter((item): item is KnowledgeBase => !!item)
+    if (ordered.length === ids.length) {
+      knowledgeBases.value = ordered
+    }
+    try {
+      await reorderBasesApi(ids)
+      return true
+    } catch (error) {
+      captureError(error)
+      console.error('排序失败', error)
+      await fetchKnowledgeBases()
+      return false
     }
   }
 
@@ -148,6 +167,7 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
     loading,
     errorCode,
     fetchKnowledgeBases,
+    reorderKnowledgeBases,
     createKnowledgeBase,
     updateKnowledgeBase,
     deleteKnowledgeBase,

@@ -14,29 +14,48 @@
           <PanelLeftClose class="h-[18px] w-[18px]" />
         </button>
         <div class="flex items-center gap-1">
-          <button class="kb-icon" title="搜索知识库">
+          <button class="kb-icon" :class="searchOpen ? 'bg-[#eaf5ef] text-[#2f7d5e]' : ''" title="搜索知识库" @click="searchOpen = !searchOpen">
             <Search class="h-[19px] w-[19px]" />
           </button>
-          <button class="kb-mini-icon" title="创建知识库" @click="showCreateDialog = true">
+          <button class="kb-mini-icon" title="创建知识库" @click="openCreate">
             <Plus class="h-4 w-4" />
           </button>
         </div>
       </header>
 
+      <div v-if="searchOpen" class="px-3 pb-2">
+        <input
+          v-model="keyword"
+          class="h-8 w-full rounded-md border border-zinc-300 px-2.5 text-[13px] outline-none focus:border-zinc-500"
+          placeholder="搜索知识库名称"
+        />
+      </div>
+
       <section class="px-3 pb-3">
         <div class="space-y-1">
           <button
-            v-for="base in knowledgeBases"
+            v-for="base in visibleBases"
             :key="base.id"
             class="base-row"
-            :class="currentKbId === base.id ? 'base-row-active' : ''"
+            :class="[
+              currentKbId === base.id ? 'base-row-active' : '',
+              draggingId === base.id ? 'base-row-dragging' : '',
+            ]"
+            :draggable="!keyword.trim()"
             @click="selectBase(base.id)"
+            @dragstart="onDragStart(base)"
+            @dragover.prevent
+            @drop.prevent="onDrop(base)"
+            @dragend="draggingId = null"
           >
             <span class="flex h-[22px] w-[22px] shrink-0 items-center justify-center">
               <NotebookGlyph :icon="base.icon" size="sm" />
             </span>
             <span class="truncate">{{ base.name }}</span>
           </button>
+          <p v-if="keyword.trim() && !visibleBases.length" class="px-3 py-6 text-center text-[13px] text-zinc-300">
+            没有匹配的知识库
+          </p>
         </div>
       </section>
     </aside>
@@ -70,7 +89,7 @@
               <MoreHorizontal class="h-[18px] w-[18px]" />
             </button>
             <div v-if="showMoreMenu" class="base-menu">
-              <button @click="renameBase"><PenLine class="h-4 w-4" />重命名</button>
+              <button @click="openEdit"><PenLine class="h-4 w-4" />编辑</button>
               <button class="base-menu-delete" @click="removeBase"><Trash2 class="h-4 w-4" />删除</button>
             </div>
           </div>
@@ -187,9 +206,11 @@
     </div>
 
     <KnowledgeBaseCreateDialog
-      v-model:visible="showCreateDialog"
-      :submitting="creating"
-      @submit="createBase"
+      v-model:visible="dialogVisible"
+      :mode="editingBase ? 'edit' : 'create'"
+      :initial="editingInitial"
+      :validate="submitBase"
+      @saved="onBaseSaved"
     />
   </div>
 </template>
@@ -218,12 +239,11 @@ import KnowledgeBaseCreateDialog from './knowledge/KnowledgeBaseCreateDialog.vue
 import NotebookGlyph from './notebook/NotebookGlyph.vue'
 import { useConfirm } from '@/composables/useConfirm'
 import { useDropdown } from '@/composables/useDropdown'
-import { useInputDialog } from '@/composables/useInputDialog'
 import { useToast } from '@/composables/useToast'
 import { useKnowledgeStore } from '@/stores/knowledgeStore'
 import { formatFileSize } from '@/utils/format'
 import type { Id } from '@/types/common'
-import type { DocumentStatus, KnowledgeDocument } from '@/types/knowledge'
+import type { DocumentStatus, KnowledgeBase, KnowledgeBasePayload, KnowledgeDocument } from '@/types/knowledge'
 
 type ResizeTarget = 'list' | 'detail'
 
@@ -231,17 +251,36 @@ const kbStore = useKnowledgeStore()
 const { knowledgeBases, currentKbId, documents } = storeToRefs(kbStore)
 const toast = useToast()
 const { confirm } = useConfirm()
-const inputDialog = useInputDialog()
 
 const selectedDocument = ref<KnowledgeDocument | null>(null)
 const ragQuestion = ref('')
-const showCreateDialog = ref(false)
-const creating = ref(false)
 const showImportHint = ref(false)
 const moreMenuRef = ref<HTMLElement | null>(null)
 const { isOpen: showMoreMenu, toggle: toggleMoreMenu, close: closeMoreMenu } = useDropdown(moreMenuRef)
 
+const dialogVisible = ref(false)
+const editingBase = ref<KnowledgeBase | null>(null)
+const keyword = ref('')
+const searchOpen = ref(false)
+const draggingId = ref<Id | null>(null)
+
 const activeBase = computed(() => knowledgeBases.value.find((item) => item.id === currentKbId.value) ?? null)
+
+/** 搜索只过滤名称，且不改变后端顺序；有搜索词时禁用拖拽 */
+const visibleBases = computed(() => {
+  const kw = keyword.value.trim().toLowerCase()
+  if (!kw) return knowledgeBases.value
+  return knowledgeBases.value.filter((item) => item.name.toLowerCase().includes(kw))
+})
+
+const editingInitial = computed<KnowledgeBasePayload | null>(() => {
+  if (!editingBase.value) return null
+  return {
+    name: editingBase.value.name,
+    icon: editingBase.value.icon ?? '📚',
+    description: editingBase.value.description ?? '',
+  }
+})
 
 const emptyHint = computed(() => {
   if (showImportHint.value) {
@@ -413,44 +452,59 @@ function selectBase(id: Id): void {
   closeMoreMenu()
 }
 
-async function createBase(payload: { name: string; icon: string; description: string }): Promise<void> {
-  if (creating.value) return
-  creating.value = true
-  try {
-    const base = await kbStore.createKnowledgeBase({
-      name: payload.name,
-      icon: payload.icon,
-      description: payload.description || undefined,
-    })
-    if (!base) {
-      toast.error('创建知识库失败')
-      return
-    }
-    currentKbId.value = base.id
-    selectedDocument.value = null
-    showCreateDialog.value = false
-    toast.success('知识库已创建')
-  } finally {
-    creating.value = false
-  }
+function openCreate(): void {
+  editingBase.value = null
+  dialogVisible.value = true
 }
 
-async function renameBase(): Promise<void> {
+function openEdit(): void {
   closeMoreMenu()
-  const base = activeBase.value
-  if (!base) return
-  const name = await inputDialog.open({
-    title: '重命名知识库',
-    placeholder: '知识库名称',
-    initialValue: base.name,
-    validate: async (value) => {
-      const ok = await kbStore.updateKnowledgeBase(base.id, { name: value })
-      return ok ? null : '重命名失败，请重试'
-    },
-  })
-  if (name !== null) {
-    toast.success('知识库已重命名')
+  if (!activeBase.value) return
+  editingBase.value = activeBase.value
+  dialogVisible.value = true
+}
+
+async function submitBase(payload: KnowledgeBasePayload): Promise<string | null> {
+  const editing = editingBase.value
+  if (editing) {
+    const ok = await kbStore.updateKnowledgeBase(editing.id, payload)
+    return ok ? null : (kbStore.errorCode === 4007 ? '已存在同名知识库' : '保存失败，请重试')
   }
+  const base = await kbStore.createKnowledgeBase(payload)
+  if (!base) {
+    return kbStore.errorCode === 4007 ? '已存在同名知识库' : '创建失败，请重试'
+  }
+  currentKbId.value = base.id
+  selectedDocument.value = null
+  return null
+}
+
+function onBaseSaved(): void {
+  toast.success(editingBase.value ? '知识库已保存' : '知识库已创建')
+  editingBase.value = null
+}
+
+function onDragStart(base: KnowledgeBase): void {
+  if (keyword.value.trim()) return
+  draggingId.value = base.id
+}
+
+function onDrop(target: KnowledgeBase): void {
+  const sourceId = draggingId.value
+  draggingId.value = null
+  if (sourceId == null || sourceId === target.id || keyword.value.trim()) return
+
+  const ids = knowledgeBases.value.map((item) => item.id)
+  const from = ids.findIndex((id) => String(id) === String(sourceId))
+  const to = ids.findIndex((id) => String(id) === String(target.id))
+  if (from === -1 || to === -1) return
+
+  const [moved] = ids.splice(from, 1)
+  ids.splice(to, 0, moved)
+  void kbStore.reorderKnowledgeBases(ids).then((ok) => {
+    if (ok) toast.success('排序已保存')
+    else toast.error('排序保存失败')
+  })
 }
 
 async function removeBase(): Promise<void> {
@@ -504,6 +558,10 @@ function askQuestion(): void {
   border-radius: 6px;
   color: #71717a;
   transition: background-color 0.18s ease, color 0.18s ease;
+}
+
+.base-row-dragging {
+  opacity: 0.45;
 }
 
 .base-menu {

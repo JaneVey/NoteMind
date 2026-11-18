@@ -8,7 +8,10 @@ import java.util.List;
 
 public interface KnowledgeBaseService {
 
-    List<KnowledgeBaseVO> list(Long userId);
+    List<KnowledgeBaseVO> list(Long userId, String keyword);
+
+    /** 按 ids 顺序重排 sort_order */
+    void reorder(Long userId, List<Long> ids);
 
     KnowledgeBaseVO create(Long userId, SaveKnowledgeBaseRequest request);
 

@@ -9,8 +9,13 @@ export interface KnowledgeBasePayload {
   sortOrder?: number
 }
 
-export function getKnowledgeBases(): Promise<KnowledgeBase[]> {
-  return request.get('/knowledge-bases')
+export function getKnowledgeBases(keyword?: string): Promise<KnowledgeBase[]> {
+  return request.get('/knowledge-bases', { params: { keyword: keyword || undefined } })
+}
+
+/** 拖拽排序：传完整 id 顺序，下标即新的 sort_order */
+export function reorderKnowledgeBases(ids: Id[]): Promise<void> {
+  return request.patch('/knowledge-bases/order', { ids })
 }
 
 export function createKnowledgeBase(data: KnowledgeBasePayload): Promise<KnowledgeBase> {

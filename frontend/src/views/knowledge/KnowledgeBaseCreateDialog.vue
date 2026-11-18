@@ -6,7 +6,7 @@
           <span class="flex h-6 w-6 items-center justify-center rounded-md bg-[#eaf5ef]">
             <LibraryIcon class="h-4 w-4 text-[#2f7d5e]" />
           </span>
-          <h2 class="text-[15px] font-semibold text-zinc-900">创建知识库</h2>
+          <h2 class="text-[15px] font-semibold text-zinc-900">{{ isEdit ? '编辑知识库' : '创建知识库' }}</h2>
         </div>
         <button class="dialog-icon-button" title="关闭" @click="close">
           <X class="h-5 w-5" />
@@ -18,12 +18,14 @@
           <span class="mb-1.5 block text-sm text-zinc-600">名称 <span class="text-red-500">*</span></span>
           <input
             v-model="name"
-            class="h-9 w-full rounded-md border border-zinc-300 px-3 text-sm outline-none focus:border-zinc-500"
+            class="h-9 w-full rounded-md border px-3 text-sm outline-none focus:border-zinc-500"
+            :class="errorMessage ? 'border-red-400' : 'border-zinc-300'"
             placeholder="请输入知识库名称"
             maxlength="255"
             autofocus
             @keydown.enter="submit"
           />
+          <p v-if="errorMessage" class="mt-1.5 text-xs text-red-500">{{ errorMessage }}</p>
         </label>
 
         <div>
@@ -81,65 +83,99 @@
         <button class="dialog-secondary" @click="close">取消</button>
         <button
           class="dialog-primary"
-          :disabled="!name.trim() || !icon || uploading || submitting"
+          :disabled="!name.trim() || !icon || uploading || saving"
           @click="submit"
-        >{{ submitting ? '创建中…' : '创建' }}</button>
+        >{{ saving ? '保存中…' : (isEdit ? '保存' : '创建') }}</button>
       </footer>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Library as LibraryIcon, Upload, X } from 'lucide-vue-next'
 import { uploadImage } from '@/api/file'
 import { useToast } from '@/composables/useToast'
+import type { KnowledgeBasePayload } from '@/types/knowledge'
 
 const PRESET_ICONS = ['📚', '📖', '🗂️', '🧠', '💡', '🎯', '📝']
 const ALLOWED_TYPES = ['image/png', 'image/jpeg', 'image/webp']
 const MAX_SIZE = 1024 * 1024
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   visible: boolean
-  submitting?: boolean
-}>()
+  mode?: 'create' | 'edit'
+  initial?: KnowledgeBasePayload | null
+  /** 返回错误文案时停在弹窗里显示；返回 null 表示保存成功 */
+  validate?: (payload: KnowledgeBasePayload) => Promise<string | null>
+}>(), {
+  mode: 'create',
+  initial: null,
+  validate: undefined,
+})
 
 const emit = defineEmits<{
   'update:visible': [visible: boolean]
-  submit: [payload: { name: string; icon: string; description: string }]
+  saved: []
 }>()
 
 const toast = useToast()
+const isEdit = computed(() => props.mode === 'edit')
 const name = ref('')
 const description = ref('')
 const icon = ref(PRESET_ICONS[0])
 const uploadedIcon = ref<string | null>(null)
 const uploading = ref(false)
+const saving = ref(false)
+const errorMessage = ref('')
 
 watch(
   () => props.visible,
   (visible) => {
-    if (visible) {
-      name.value = ''
-      description.value = ''
-      icon.value = PRESET_ICONS[0]
-      uploadedIcon.value = null
-      uploading.value = false
-    }
+    if (!visible) return
+    name.value = props.initial?.name ?? ''
+    description.value = props.initial?.description ?? ''
+    icon.value = props.initial?.icon ?? PRESET_ICONS[0]
+    uploadedIcon.value = null
+    uploading.value = false
+    saving.value = false
+    errorMessage.value = ''
   },
 )
+
+// 一改动名称就清掉上一次的校验错误
+watch(name, () => {
+  if (errorMessage.value) errorMessage.value = ''
+})
 
 function close(): void {
   emit('update:visible', false)
 }
 
-function submit(): void {
-  if (!name.value.trim() || !icon.value) return
-  emit('submit', {
+async function submit(): Promise<void> {
+  if (saving.value || !name.value.trim() || !icon.value) return
+  const payload: KnowledgeBasePayload = {
     name: name.value.trim(),
     icon: icon.value,
     description: description.value.trim(),
-  })
+  }
+  if (!props.validate) {
+    close()
+    return
+  }
+  saving.value = true
+  errorMessage.value = ''
+  try {
+    const message = await props.validate(payload)
+    if (message) {
+      errorMessage.value = message
+      return
+    }
+    emit('update:visible', false)
+    emit('saved')
+  } finally {
+    saving.value = false
+  }
 }
 
 function selectUploadedIcon(): void {

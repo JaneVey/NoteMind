@@ -420,6 +420,10 @@ COMMENT ON TABLE knowledge_base IS '知识库';
 
 CREATE INDEX idx_knowledge_base_user_id      ON knowledge_base (user_id);
 CREATE INDEX idx_knowledge_base_user_updated ON knowledge_base (user_id, updated_at DESC);
+-- 同一用户下知识库不允许重名；软删的不参与，所以删掉后可以重建同名
+CREATE UNIQUE INDEX uk_knowledge_base_name
+    ON knowledge_base (user_id, name)
+    WHERE is_deleted = FALSE;
 
 -- 7.2 knowledge_document 文档
 --     删除策略：软删
