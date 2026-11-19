@@ -53,6 +53,7 @@ public enum ErrorCode {
 
     KNOWLEDGE_BASE_NOT_EMPTY(4006, 400, "知识库下还有文档，无法删除"),
     KNOWLEDGE_BASE_NAME_EXISTS(4007, 400, "已存在同名知识库"),
+    DOCUMENT_NAME_EXISTS(4008, 400, "该知识库下已存在同名文件"),
 
     // ---------- 5xxx AI ----------
     AI_NOT_CONFIGURED(5001, 400, "尚未配置 AI 模型"),

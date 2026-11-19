@@ -2,8 +2,10 @@ package com.notemind.framework.storage;
 
 import com.notemind.common.exception.BusinessException;
 import com.notemind.common.exception.ErrorCode;
+import io.minio.GetObjectArgs;
 import io.minio.MinioClient;
 import io.minio.PutObjectArgs;
+import io.minio.RemoveObjectArgs;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -69,5 +71,55 @@ public class StorageService {
                 ? endpoint.substring(0, endpoint.length() - 1)
                 : endpoint;
         return base + "/" + bucket + "/" + key;
+    }
+
+    /**
+     * 上传任意文件（知识库文档用）。
+     *
+     * @return 对象键；知识库文档只在内网读取，不走匿名访问，所以不返回公网 URL
+     */
+    public String uploadFile(MultipartFile file, String folder, String extension) {
+        if (file == null || file.isEmpty()) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "文件不能为空");
+        }
+        String key = folder + "/" + UUID.randomUUID() + "." + extension;
+        try (InputStream input = file.getInputStream()) {
+            minioClient.putObject(PutObjectArgs.builder()
+                    .bucket(bucket)
+                    .object(key)
+                    .stream(input, file.getSize(), -1)
+                    .contentType(file.getContentType() == null
+                            ? "application/octet-stream"
+                            : file.getContentType())
+                    .build());
+        } catch (Exception e) {
+            log.error("文件上传失败 key={}", key, e);
+            throw new BusinessException(ErrorCode.SYSTEM_ERROR, "文件上传失败");
+        }
+        return key;
+    }
+
+    public byte[] download(String key) {
+        try (InputStream input = minioClient.getObject(GetObjectArgs.builder()
+                .bucket(bucket)
+                .object(key)
+                .build())) {
+            return input.readAllBytes();
+        } catch (Exception e) {
+            log.error("读取文件失败 key={}", key, e);
+            throw new BusinessException(ErrorCode.SYSTEM_ERROR, "读取文件失败");
+        }
+    }
+
+    public void delete(String key) {
+        try {
+            minioClient.removeObject(RemoveObjectArgs.builder()
+                    .bucket(bucket)
+                    .object(key)
+                    .build());
+        } catch (Exception e) {
+            // 文件删不掉不应阻塞业务删除，记日志后继续
+            log.warn("删除文件失败 key={}", key, e);
+        }
     }
 }

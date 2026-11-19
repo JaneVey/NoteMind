@@ -11,6 +11,7 @@ import {
   reorderKnowledgeBases as reorderBasesApi,
   updateKnowledgeBase as updateBaseApi,
   uploadDocument as uploadDocApi,
+  updateDocument as updateDocApi,
 } from '@/api/knowledge'
 import type { Id } from '@/types/common'
 import type { KnowledgeBase, KnowledgeDocument } from '@/types/knowledge'
@@ -121,10 +122,15 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
     }
   }
 
-  async function uploadDocument(id: Id, file: File): Promise<KnowledgeDocument | null> {
+  async function uploadDocument(
+    id: Id,
+    file: File,
+    onDuplicate: 'reject' | 'replace' | 'keep' = 'reject',
+  ): Promise<KnowledgeDocument | null> {
+    errorCode.value = null
     try {
-      const document = await uploadDocApi(id, file)
-      documents.value.push(document)
+      const document = await uploadDocApi(id, file, onDuplicate)
+      documents.value = [document, ...documents.value.filter((item) => item.id !== document.id)]
       return document
     } catch (error) {
       captureError(error)
@@ -133,24 +139,44 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
     }
   }
 
-  async function deleteDocument(id: Id): Promise<void> {
+  async function updateDocument(id: Id, data: { fileName?: string; tags?: string; knowledgeBaseId?: Id }): Promise<boolean> {
+    errorCode.value = null
     try {
-      await deleteDocApi(id)
-      documents.value = documents.value.filter((item) => item.id !== id)
+      const updated = await updateDocApi(id, data)
+      const index = documents.value.findIndex((item) => item.id === id)
+      if (index !== -1) {
+        documents.value[index] = updated
+      }
+      return true
     } catch (error) {
       captureError(error)
-      console.error('删除失败', error)
+      console.error('更新文档失败', error)
+      return false
     }
   }
 
-  async function reparseDocument(id: Id): Promise<void> {
+  async function deleteDocument(id: Id): Promise<boolean> {
+    try {
+      await deleteDocApi(id)
+      documents.value = documents.value.filter((item) => item.id !== id)
+      return true
+    } catch (error) {
+      captureError(error)
+      console.error('删除失败', error)
+      return false
+    }
+  }
+
+  async function reparseDocument(id: Id): Promise<boolean> {
     try {
       await reparseDocApi(id)
       const document = documents.value.find((item) => item.id === id)
       if (document) document.chunkStatus = 'processing'
+      return true
     } catch (error) {
       captureError(error)
       console.error('重新解析失败', error)
+      return false
     }
   }
 
@@ -174,6 +200,7 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
     selectKnowledgeBase,
     fetchDocuments,
     uploadDocument,
+    updateDocument,
     deleteDocument,
     reparseDocument,
     backToList,

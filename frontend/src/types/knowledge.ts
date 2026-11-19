@@ -47,6 +47,10 @@ export interface KnowledgeDocument {
   fileSize: number
   storagePath: string
   chunkStatus: DocumentStatus
+  /** 逗号分隔的标签，如 "面试,Java" */
+  tags: string | null
+  /** 正文前 140 个字符，列表文字缩略图用；列表接口才有，上传响应可能为空 */
+  excerpt?: string | null
   errorMessage: string | null
   importedAt: IsoDateTime | null
   createdAt: IsoDateTime

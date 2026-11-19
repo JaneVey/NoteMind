@@ -441,6 +441,7 @@ CREATE TABLE knowledge_document (
     raw_content       TEXT,
     chunk_status      VARCHAR(20)  NOT NULL DEFAULT 'pending',
     chunk_count       INTEGER      NOT NULL DEFAULT 0,
+    tags              VARCHAR(500),
     error_message     VARCHAR(1000),
     imported_at       TIMESTAMPTZ,
     is_deleted        BOOLEAN      NOT NULL DEFAULT FALSE,

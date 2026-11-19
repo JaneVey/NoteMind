@@ -30,12 +30,38 @@ export function updateKnowledgeBase(id: Id, data: Partial<KnowledgeBasePayload>)
 export function deleteKnowledgeBase(id: Id, force = false): Promise<void> {
   return request.delete(`/knowledge-bases/${id}`, { params: { force } })
 }
-export function getDocuments(kbId: Id): Promise<KnowledgeDocument[]> { return request.get('/knowledge/documents', { params: { kbId } }) }
-export function uploadDocument(kbId: Id, file: File): Promise<KnowledgeDocument> {
+export function getDocuments(kbId: Id): Promise<KnowledgeDocument[]> {
+  return request.get(`/knowledge-bases/${kbId}/documents`)
+}
+
+/** 同名文件的处理方式：拒绝 / 替换旧文件 / 保留两份 */
+export type UploadDuplicateStrategy = 'reject' | 'replace' | 'keep'
+
+export function uploadDocument(
+  kbId: Id,
+  file: File,
+  onDuplicate: UploadDuplicateStrategy = 'reject',
+): Promise<KnowledgeDocument> {
   const formData = new FormData()
   formData.append('file', file)
-  formData.append('kbId', String(kbId))
-  return request.post('/knowledge/document/upload', formData, { headers: { 'Content-Type': 'multipart/form-data' } })
+  // 不手动设 Content-Type：axios 需要自己补 multipart 的 boundary
+  return request.post(`/knowledge-bases/${kbId}/documents`, formData, { params: { onDuplicate } })
 }
-export function deleteDocument(id: Id): Promise<void> { return request.delete(`/knowledge/document/${id}`) }
-export function reparseDocument(id: Id): Promise<void> { return request.post(`/knowledge/document/${id}/reparse`) }
+
+export interface UpdateDocumentRequest {
+  fileName?: string
+  tags?: string
+  knowledgeBaseId?: Id
+}
+
+export function updateDocument(id: Id, data: UpdateDocumentRequest): Promise<KnowledgeDocument> {
+  return request.patch(`/knowledge-documents/${id}`, data)
+}
+
+export function deleteDocument(id: Id): Promise<void> {
+  return request.delete(`/knowledge-documents/${id}`)
+}
+
+export function reparseDocument(id: Id): Promise<void> {
+  return request.post(`/knowledge-documents/${id}/reparse`)
+}

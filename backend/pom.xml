@@ -137,9 +137,16 @@
         </dependency>
         <!--
           Tika 全格式解析包（PDF / Word / PPT / HTML / TXT ...）
-          注意：原先只引 tika-core 是错的 —— tika-core 只有 API 没有 parser，
-          PDF/Word 实际解析不了。standard-package 已包含 tika-core。
+          注意两点：
+          1. 原先只引 tika-core 是错的 —— tika-core 只有 API 没有 parser，PDF/Word 解析不了。
+          2. standard-package 把 tika-core 声明为 provided，不会传递进来，
+             所以下面必须再单独引一次 tika-core，否则编译时找不到 org.apache.tika 包。
         -->
+        <dependency>
+            <groupId>org.apache.tika</groupId>
+            <artifactId>tika-core</artifactId>
+            <version>${tika.version}</version>
+        </dependency>
         <dependency>
             <groupId>org.apache.tika</groupId>
             <artifactId>tika-parsers-standard-package</artifactId>

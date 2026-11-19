@@ -36,6 +36,9 @@ public class KnowledgeDocument {
 
     private Integer chunkCount;
 
+    /** 逗号分隔的标签，如 "面试,Java"；只用于展示与筛选，不做关联表 */
+    private String tags;
+
     private String errorMessage;
 
     private OffsetDateTime importedAt;
