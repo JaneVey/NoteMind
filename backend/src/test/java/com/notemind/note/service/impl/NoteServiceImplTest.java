@@ -14,6 +14,7 @@ import com.notemind.note.mapper.NoteFolderMapper;
 import com.notemind.note.mapper.NoteLinkMapper;
 import com.notemind.note.mapper.NoteMapper;
 import com.notemind.note.mapper.NoteNotebookMapper;
+import com.notemind.note.service.NoteLinkResolver;
 import com.notemind.note.vo.NoteVO;
 import org.apache.ibatis.builder.MapperBuilderAssistant;
 import org.junit.jupiter.api.BeforeAll;
@@ -40,6 +41,7 @@ class NoteServiceImplTest {
     private NoteNotebookMapper notebookMapper;
     private NoteFolderMapper folderMapper;
     private NoteLinkMapper noteLinkMapper;
+    private NoteLinkResolver linkResolver;
     private NoteServiceImpl service;
 
     /** Lambda 条件解析依赖实体元数据，纯单测里需要手动注册。 */
@@ -59,7 +61,8 @@ class NoteServiceImplTest {
         notebookMapper = mock(NoteNotebookMapper.class);
         folderMapper = mock(NoteFolderMapper.class);
         noteLinkMapper = mock(NoteLinkMapper.class);
-        service = new NoteServiceImpl(noteMapper, notebookMapper, folderMapper, noteLinkMapper);
+        linkResolver = new NoteLinkResolver(folderMapper, noteMapper);
+        service = new NoteServiceImpl(noteMapper, notebookMapper, folderMapper, noteLinkMapper, linkResolver);
     }
 
     @Test
@@ -175,6 +178,7 @@ class NoteServiceImplTest {
         });
         Note target = new Note();
         target.setId(2L);
+        target.setTitle("目标笔记");
         when(noteMapper.selectList(any())).thenReturn(List.of(target));
 
         CreateNoteRequest request = new CreateNoteRequest();
@@ -203,6 +207,7 @@ class NoteServiceImplTest {
         note.setId(10L);
         note.setUserId(USER_ID);
         note.setNotebookId(1L);
+        note.setFolderId(5L);
         note.setTitle("原标题");
         note.setContentMd("旧正文");
         note.setWordCount(1);

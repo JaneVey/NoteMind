@@ -53,10 +53,10 @@ public class AiConversationController {
     }
 
     @PostMapping("/{id}/messages/delete")
-    public Result<Void> deleteMessages(@PathVariable Long id,
-                                       @Valid @RequestBody DeleteMessagesRequest request) {
-        conversationService.deleteMessages(SecurityUtils.currentUserId(), id, request.messageIds());
-        return Result.success();
+    public Result<Boolean> deleteMessages(@PathVariable Long id,
+                                          @Valid @RequestBody DeleteMessagesRequest request) {
+        return Result.success(conversationService.deleteMessages(
+                SecurityUtils.currentUserId(), id, request.messageIds()));
     }
 
     @PatchMapping("/{id}")

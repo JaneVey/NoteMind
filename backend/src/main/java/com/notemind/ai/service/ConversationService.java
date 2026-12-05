@@ -24,8 +24,12 @@ public interface ConversationService {
 
     List<MessageVO> messages(Long userId, Long conversationId);
 
-    /** 批量删除消息，并同步会话的消息计数 */
-    void deleteMessages(Long userId, Long conversationId, List<Long> messageIds);
+    /**
+     * 批量删除消息，并同步会话的消息计数。
+     *
+     * @return 会话是否因消息被删空而一并删除
+     */
+    boolean deleteMessages(Long userId, Long conversationId, List<Long> messageIds);
 
     /** 按关键词检索消息正文，按会话聚合返回 */
     List<SearchGroupVO> search(Long userId, String origin, String keyword);

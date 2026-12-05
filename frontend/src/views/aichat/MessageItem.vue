@@ -30,7 +30,7 @@
         @click="showReasoning = !showReasoning"
       >
         <ChevronRight class="h-3.5 w-3.5 transition-transform" :class="showReasoning ? 'rotate-90' : ''" />
-        思考过程
+        {{ reasoningLabel }}
       </button>
 
       <div
@@ -171,6 +171,23 @@ const plainText = computed(() => {
   container.innerHTML = renderedContent.value
   return (container.textContent ?? '').replace(/\n{3,}/g, '\n\n').trim()
 })
+
+const reasoningLabel = computed(() => {
+  if (props.message.streaming) return '思考中…'
+  const elapsed = props.message.metadata?.elapsedMs
+  if (typeof elapsed === 'number' && elapsed >= 0) {
+    return `已思考（用时 ${formatDuration(elapsed)}）`
+  }
+  return '已思考'
+})
+
+function formatDuration(ms: number): string {
+  const totalSeconds = Math.max(1, Math.round(ms / 1000))
+  if (totalSeconds < 60) return `${totalSeconds}秒`
+  const minutes = Math.floor(totalSeconds / 60)
+  const seconds = totalSeconds % 60
+  return seconds === 0 ? `${minutes}分` : `${minutes}分${seconds}秒`
+}
 
 const versionIndex = computed(() => props.message.versionIndex ?? 0)
 const versionTotal = computed(() => props.message.versionTotal ?? 1)

@@ -3,6 +3,7 @@ package com.notemind.note.service;
 import com.notemind.note.dto.CreateNoteRequest;
 import com.notemind.note.dto.MoveNoteRequest;
 import com.notemind.note.dto.UpdateNoteRequest;
+import com.notemind.note.vo.NoteLinkImpactVO;
 import com.notemind.note.vo.NoteLinkVO;
 import com.notemind.note.vo.NoteListItemVO;
 import com.notemind.note.vo.NoteVO;
@@ -29,4 +30,7 @@ public interface NoteService {
     List<NoteLinkVO> links(Long userId, Long noteId);
 
     List<NoteLinkVO> backlinks(Long userId, Long noteId);
+
+    /** 改名或移动前统计会被影响的源笔记与链接条数 */
+    NoteLinkImpactVO linkImpact(Long userId, Long noteId);
 }

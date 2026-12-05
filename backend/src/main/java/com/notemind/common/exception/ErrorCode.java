@@ -43,6 +43,7 @@ public enum ErrorCode {
     NOTEBOOK_NOT_EMPTY(3004, 400, "笔记本下还有内容，无法删除"),
     FOLDER_NOT_EMPTY(3005, 400, "文件夹下还有内容，无法删除"),
     FOLDER_NAME_EXISTS(3006, 400, "已存在同名文件夹"),
+    NOTE_TITLE_EXISTS(3007, 400, "同一文件夹下已存在同名笔记"),
 
     // ---------- 4xxx 知识库 ----------
     KNOWLEDGE_BASE_NOT_FOUND(4001, 404, "知识库不存在"),

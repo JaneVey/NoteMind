@@ -59,7 +59,7 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
     }
   }
 
-  async function createKnowledgeBase(data: { name: string; description?: string; icon?: string }): Promise<KnowledgeBase | null> {
+  async function createKnowledgeBase(data: { name: string; icon?: string }): Promise<KnowledgeBase | null> {
     errorCode.value = null
     try {
       const base = await createBaseApi(data)
@@ -72,7 +72,7 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
     }
   }
 
-  async function updateKnowledgeBase(id: Id, data: { name?: string; description?: string; icon?: string }): Promise<boolean> {
+  async function updateKnowledgeBase(id: Id, data: { name?: string; icon?: string }): Promise<boolean> {
     errorCode.value = null
     try {
       const updated = await updateBaseApi(id, data)
@@ -145,7 +145,9 @@ export const useKnowledgeStore = defineStore('knowledge', () => {
       const updated = await updateDocApi(id, data)
       const index = documents.value.findIndex((item) => item.id === id)
       if (index !== -1) {
-        documents.value[index] = updated
+        // 列表侧的 excerpt 只由列表接口返回，更新响应缺失时沿用原值，避免缩略图被清空
+        const previous = documents.value[index]
+        documents.value[index] = { ...updated, excerpt: updated.excerpt ?? previous.excerpt }
       }
       return true
     } catch (error) {

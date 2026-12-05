@@ -13,4 +13,7 @@ public class MoveNoteRequest {
     private Long notebookId;
 
     private Long folderId;
+
+    /** 移动后是否同步改写引用了这篇笔记的源文档；默认不改 */
+    private Boolean updateLinks;
 }

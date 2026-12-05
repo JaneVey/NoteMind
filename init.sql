@@ -261,6 +261,11 @@ CREATE INDEX idx_note_user_id            ON note (user_id);
 CREATE INDEX idx_note_notebook_id        ON note (notebook_id);
 CREATE INDEX idx_note_folder_id          ON note (folder_id);
 CREATE INDEX idx_note_user_id_updated_at ON note (user_id, updated_at DESC);
+-- 同一父级下标题唯一；不同文件夹允许重名，双链用 [[文件夹/标题]] 消歧。
+-- folder_id 为 NULL（根目录）时普通唯一索引不会判重，必须用 COALESCE。
+CREATE UNIQUE INDEX uk_note_title_per_folder
+    ON note (notebook_id, COALESCE(folder_id, 0), title)
+    WHERE is_deleted = FALSE;
 
 -- 5.4 note_link 双向链接
 --     删除策略：硬删
@@ -408,7 +413,6 @@ CREATE TABLE knowledge_base (
     id          BIGSERIAL PRIMARY KEY,
     user_id     BIGINT       NOT NULL REFERENCES sys_user (id),
     name        VARCHAR(255) NOT NULL,
-    description VARCHAR(1000),
     icon        VARCHAR(500) NOT NULL DEFAULT '📚',
     sort_order  INTEGER      NOT NULL DEFAULT 0,
     is_deleted  BOOLEAN      NOT NULL DEFAULT FALSE,

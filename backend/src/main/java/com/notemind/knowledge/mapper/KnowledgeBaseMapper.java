@@ -22,7 +22,7 @@ public interface KnowledgeBaseMapper extends BaseMapper<KnowledgeBase> {
      */
     @Select("""
             <script>
-            SELECT b.id, b.user_id, b.name, b.description, b.icon, b.sort_order,
+            SELECT b.id, b.user_id, b.name, b.icon, b.sort_order,
                    b.created_at, b.updated_at,
                    (SELECT COUNT(*) FROM knowledge_document d
                      WHERE d.knowledge_base_id = b.id AND d.is_deleted = FALSE) AS document_count

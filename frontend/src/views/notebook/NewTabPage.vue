@@ -8,17 +8,21 @@
         <button class="new-tab-action" @click="emit('open-picker')">
           <Search class="h-4 w-4" />打开笔记
         </button>
+        <button class="new-tab-action" @click="emit('create-notebook')">
+          <BookPlus class="h-4 w-4" />创建笔记本
+        </button>
       </div>
     </div>
   </main>
 </template>
 
 <script setup lang="ts">
-import { Search, SquarePen } from 'lucide-vue-next'
+import { BookPlus, Search, SquarePen } from 'lucide-vue-next'
 
 const emit = defineEmits<{
   create: []
   'open-picker': []
+  'create-notebook': []
 }>()
 </script>
 

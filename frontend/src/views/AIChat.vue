@@ -157,11 +157,17 @@ async function deleteSelected(): Promise<void> {
   const count = selectedIds.value.size
   deleting.value = true
   try {
-    await deleteMessages(conversationId, [...selectedIds.value])
+    const conversationDeleted = await deleteMessages(conversationId, [...selectedIds.value])
     exitSelection()
-    await chat.open(conversationId)
+    if (conversationDeleted) {
+      store.activeConversationId = null
+      chat.reset()
+      inputText.value = ''
+    } else {
+      await chat.open(conversationId)
+    }
     void store.load('ASSISTANT')
-    toast.success(`已删除 ${count} 条消息`)
+    toast.success(conversationDeleted ? '对话已清空并删除' : `已删除 ${count} 条消息`)
   } catch (error) {
     console.error('删除消息失败', error)
     toast.error('删除消息失败，请重试')
@@ -195,15 +201,15 @@ function activateConversation(id: Id): void {
 
 function pinConversation(item: ConversationSummary): void {
   void store.setFavorite(item.id, true).then((ok) => {
-    if (ok) toast.success('已收藏')
-    else toast.error('收藏失败')
+    if (ok) toast.success('已置顶')
+    else toast.error('置顶失败')
   })
 }
 
 function unpinConversation(item: ConversationSummary): void {
   void store.setFavorite(item.id, false).then((ok) => {
-    if (ok) toast.success('已取消收藏')
-    else toast.error('取消收藏失败')
+    if (ok) toast.success('已取消置顶')
+    else toast.error('取消置顶失败')
   })
 }
 

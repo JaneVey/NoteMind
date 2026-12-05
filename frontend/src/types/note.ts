@@ -92,11 +92,22 @@ export interface UpdateNoteRequest {
   title?: string
   contentMd?: string
   pinned?: boolean
+  /** 标题变化时是否同步改写引用了这篇笔记的源文档 */
+  updateLinks?: boolean
 }
 
 export interface MoveNoteRequest {
   notebookId: Id
   folderId: Id | null
+  /** 移动后是否同步改写引用了这篇笔记的源文档 */
+  updateLinks?: boolean
+}
+
+/** 改名或移动前的双链影响面 */
+export interface NoteLinkImpact {
+  sourceCount: number
+  linkCount: number
+  sourceNoteIds: Id[]
 }
 
 export interface NotebookPayload {

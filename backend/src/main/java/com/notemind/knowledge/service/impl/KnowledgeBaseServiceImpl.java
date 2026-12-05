@@ -60,7 +60,6 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
         KnowledgeBase base = new KnowledgeBase();
         base.setUserId(userId);
         base.setName(name);
-        base.setDescription(request.getDescription());
         // 数据库虽然有默认值，但 insert 后实体不会回填，创建响应就会带 null
         base.setIcon(StringUtils.hasText(request.getIcon()) ? request.getIcon() : "📚");
         base.setSortOrder(request.getSortOrder() == null ? 0 : request.getSortOrder());
@@ -88,12 +87,6 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
             String name = request.getName().trim();
             requireNameAvailable(userId, name, id);
             wrapper.set(KnowledgeBase::getName, name);
-            changed = true;
-        }
-        if (request.getDescription() != null) {
-            // 空串是"清空"的显式表达；PATCH 里 null 代表不修改
-            wrapper.set(KnowledgeBase::getDescription,
-                    request.getDescription().isBlank() ? null : request.getDescription());
             changed = true;
         }
         if (request.getIcon() != null) {
@@ -193,7 +186,6 @@ public class KnowledgeBaseServiceImpl implements KnowledgeBaseService {
         vo.setId(base.getId());
         vo.setUserId(base.getUserId());
         vo.setName(base.getName());
-        vo.setDescription(base.getDescription());
         vo.setIcon(base.getIcon());
         vo.setSortOrder(base.getSortOrder());
         vo.setCreatedAt(base.getCreatedAt());

@@ -57,7 +57,7 @@ export const useAiStore = defineStore('ai', () => {
       patch(await aiApi.favoriteConversation(id, favorite))
       return true
     } catch (error) {
-      console.error('更新收藏失败', error)
+      console.error('更新置顶失败', error)
       return false
     }
   }

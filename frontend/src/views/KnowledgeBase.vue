@@ -97,9 +97,8 @@
             <div class="knowledge-cover">
               <NotebookGlyph :icon="activeBase?.icon ?? null" size="lg" />
             </div>
-            <div class="min-w-0">
+            <div class="min-w-0 flex-1">
               <h1 class="truncate text-[24px] font-semibold text-zinc-800">{{ activeBase?.name || '未选择知识库' }}</h1>
-              <p class="mt-3 text-[15px] text-zinc-400">{{ activeBase?.description || '个人知识库' }}</p>
             </div>
           </div>
         </header>
@@ -373,7 +372,6 @@ const editingInitial = computed<KnowledgeBasePayload | null>(() => {
   return {
     name: editingBase.value.name,
     icon: editingBase.value.icon ?? '📚',
-    description: editingBase.value.description ?? '',
   }
 })
 
@@ -1124,6 +1122,7 @@ function askQuestion(): void {
   display: flex;
   height: 88px;
   width: 88px;
+  flex-shrink: 0;
   align-items: center;
   justify-content: center;
   border-radius: 12px;

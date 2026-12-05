@@ -1,7 +1,7 @@
 import request from './request'
 import type { Id } from '@/types/common'
 import type {
-  CreateNoteRequest, MoveNoteRequest, Note, NoteListItem, NoteRef, UpdateNoteRequest,
+  CreateNoteRequest, MoveNoteRequest, Note, NoteLinkImpact, NoteListItem, NoteRef, UpdateNoteRequest,
 } from '@/types/note'
 
 export function getNotes(
@@ -49,4 +49,9 @@ export function getNoteLinks(id: Id): Promise<NoteRef[]> {
 
 export function getNoteBacklinks(id: Id): Promise<NoteRef[]> {
   return request.get(`/notes/${id}/backlinks`)
+}
+
+/** 改名或移动前统计会被影响的源笔记与链接条数 */
+export function getNoteLinkImpact(id: Id): Promise<NoteLinkImpact> {
+  return request.get(`/notes/${id}/link-impact`)
 }

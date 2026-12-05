@@ -54,6 +54,7 @@ import { useRouter } from 'vue-router'
 import { FileText, SquarePen, X } from 'lucide-vue-next'
 import { createNote, getNote, getRecentNotes, updateNote } from '@/api/note'
 import { getNotebooks } from '@/api/notebook'
+import { ApiError } from '@/api/request'
 import { useToast } from '@/composables/useToast'
 import { renderMarkdown } from '@/utils/markdown'
 import type { Note, NoteListItem, Notebook } from '@/types/note'
@@ -115,11 +116,23 @@ async function createNew(): Promise<void> {
   busy.value = true
   errorMessage.value = ''
   try {
-    previewNote.value = await createNote({
-      notebookId,
-      title: buildTitle(),
-      contentMd: props.content,
-    })
+    let title = buildTitle()
+    let created = false
+    for (let attempt = 2; attempt <= 20 && !created; attempt += 1) {
+      try {
+        previewNote.value = await createNote({
+          notebookId,
+          title,
+          contentMd: props.content,
+        })
+        created = true
+      } catch (error) {
+        // 同一分钟创建多篇时标题会撞车，依次追加序号
+        if (!(error instanceof ApiError) || error.code !== 3007) throw error
+        title = `${buildTitle()} (${attempt})`
+      }
+    }
+    if (!created) throw new Error('无法生成唯一标题')
     toast.success('已新建笔记')
   } catch (error) {
     console.error('新建笔记失败', error)

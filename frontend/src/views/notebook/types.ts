@@ -81,3 +81,11 @@ export interface SortOptionItem {
   label: string
   dividerAfter: boolean
 }
+
+/** 双链候选：标题、所在文件夹路径、是否在笔记本内重名 */
+export interface LinkCandidate {
+  id: Id
+  title: string
+  path: string
+  duplicate: boolean
+}

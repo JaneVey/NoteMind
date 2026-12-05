@@ -44,7 +44,7 @@ export interface Conversation {
   /** 最近一次使用的供应商，用于恢复下拉选中项 */
   providerName: string | null
   model: string | null
-  /** 是否收藏。后端属性名不带 is（对应列 is_favorite） */
+  /** 是否置顶。后端属性名沿用 favorite（对应列 is_favorite） */
   favorite: boolean
   messageCount: number
   tokenUsage: number
@@ -54,12 +54,29 @@ export interface Conversation {
 
 export type MessageRole = 'user' | 'assistant' | 'system'
 
+/** 一条消息在本轮实际使用的上下文与用量，对应后端 `MessageMetadata` */
+export interface MessageMetadata {
+  notebookId?: Id | null
+  noteId?: Id | null
+  selectionLength?: number | null
+  knowledgeBaseIds?: Id[] | null
+  usage?: {
+    promptTokens?: number | null
+    completionTokens?: number | null
+  } | null
+  model?: string | null
+  provider?: string | null
+  /** 本轮回答耗时，毫秒 */
+  elapsedMs?: number | null
+}
+
 /** 消息（数据库 `ai_message`） */
 export interface ChatMessage {
   id?: Id
   conversationId?: Id
   role: MessageRole
   content: string
+  metadata?: MessageMetadata | null
   /**
    * 思考链。数据库里是独立列 `reasoning_content` —— 它可能和正文一样长，
    * 塞进 JSONB 的 `metadata` 会让它显著膨胀。

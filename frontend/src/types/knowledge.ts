@@ -9,7 +9,6 @@ export interface KnowledgeBase {
   id: Id
   userId: Id
   name: string
-  description: string | null
   icon: string | null
   sortOrder: number
   /** 由后端聚合返回，不是表字段 */
@@ -30,7 +29,6 @@ export type DocumentStatus = 'pending' | 'processing' | 'done' | 'failed'
 export interface KnowledgeBasePayload {
   name: string
   icon: string
-  description: string
 }
 
 /** 知识库文档（数据库 `knowledge_document`） */

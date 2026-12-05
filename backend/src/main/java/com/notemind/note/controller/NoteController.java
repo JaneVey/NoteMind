@@ -6,6 +6,7 @@ import com.notemind.note.dto.CreateNoteRequest;
 import com.notemind.note.dto.MoveNoteRequest;
 import com.notemind.note.dto.UpdateNoteRequest;
 import com.notemind.note.service.NoteService;
+import com.notemind.note.vo.NoteLinkImpactVO;
 import com.notemind.note.vo.NoteLinkVO;
 import com.notemind.note.vo.NoteListItemVO;
 import com.notemind.note.vo.NoteVO;
@@ -79,5 +80,10 @@ public class NoteController {
     @GetMapping("/{id}/backlinks")
     public Result<List<NoteLinkVO>> backlinks(@PathVariable Long id) {
         return Result.success(noteService.backlinks(SecurityUtils.currentUserId(), id));
+    }
+
+    @GetMapping("/{id}/link-impact")
+    public Result<NoteLinkImpactVO> linkImpact(@PathVariable Long id) {
+        return Result.success(noteService.linkImpact(SecurityUtils.currentUserId(), id));
     }
 }

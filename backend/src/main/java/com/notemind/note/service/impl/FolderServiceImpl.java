@@ -58,12 +58,13 @@ public class FolderServiceImpl implements FolderService {
     public FolderVO create(Long userId, SaveFolderRequest request) {
         requireNotebook(userId, request.getNotebookId());
         requireParent(userId, request.getParentId(), request.getNotebookId());
-        requireNameAvailable(userId, request.getNotebookId(), request.getParentId(), request.getName(), null);
+        String name = normalizeName(request.getName());
+        requireNameAvailable(userId, request.getNotebookId(), request.getParentId(), name, null);
         NoteFolder folder = new NoteFolder();
         folder.setUserId(userId);
         folder.setNotebookId(request.getNotebookId());
         folder.setParentId(request.getParentId());
-        folder.setName(request.getName());
+        folder.setName(name);
         folder.setSortOrder(request.getSortOrder() == null ? 0 : request.getSortOrder());
         guardDuplicate(() -> folderMapper.insert(folder));
         return toVO(folder);
@@ -73,8 +74,9 @@ public class FolderServiceImpl implements FolderService {
     @Transactional(rollbackFor = Exception.class)
     public FolderVO update(Long userId, Long id, SaveFolderRequest request) {
         NoteFolder folder = requireOwned(userId, id);
-        requireNameAvailable(userId, folder.getNotebookId(), folder.getParentId(), request.getName(), id);
-        folder.setName(request.getName());
+        String name = normalizeName(request.getName());
+        requireNameAvailable(userId, folder.getNotebookId(), folder.getParentId(), name, id);
+        folder.setName(name);
         if (request.getSortOrder() != null) {
             folder.setSortOrder(request.getSortOrder());
         }
@@ -178,6 +180,18 @@ public class FolderServiceImpl implements FolderService {
             children.getOrDefault(current, List.of()).forEach(queue::add);
         }
         return result;
+    }
+
+    /** `/` 是双链的路径分隔符，文件夹名里出现会让路径无法拆分 */
+    private String normalizeName(String name) {
+        String trimmed = name == null ? "" : name.trim();
+        if (trimmed.isEmpty()) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "文件夹名称不能为空");
+        }
+        if (trimmed.contains("/")) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "文件夹名称不能包含 /");
+        }
+        return trimmed;
     }
 
     private NoteFolder requireOwned(Long userId, Long id) {

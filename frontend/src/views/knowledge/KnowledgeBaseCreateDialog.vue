@@ -66,17 +66,6 @@
           </div>
           <p class="mt-1.5 text-[11px] text-zinc-400">支持 PNG / JPEG / WebP，不超过 1MB</p>
         </div>
-
-        <label class="block">
-          <span class="mb-1.5 block text-sm text-zinc-600">描述</span>
-          <textarea
-            v-model="description"
-            rows="3"
-            maxlength="1000"
-            class="w-full resize-none rounded-md border border-zinc-300 px-3 py-2 text-sm outline-none focus:border-zinc-500"
-            placeholder="选填，例如：毕设相关的资料与论文"
-          />
-        </label>
       </div>
 
       <footer class="flex justify-end gap-2 border-t border-zinc-100 px-4 py-3">
@@ -122,7 +111,6 @@ const emit = defineEmits<{
 const toast = useToast()
 const isEdit = computed(() => props.mode === 'edit')
 const name = ref('')
-const description = ref('')
 const icon = ref(PRESET_ICONS[0])
 const uploadedIcon = ref<string | null>(null)
 const uploading = ref(false)
@@ -134,7 +122,6 @@ watch(
   (visible) => {
     if (!visible) return
     name.value = props.initial?.name ?? ''
-    description.value = props.initial?.description ?? ''
     icon.value = props.initial?.icon ?? PRESET_ICONS[0]
     uploadedIcon.value = null
     uploading.value = false
@@ -157,7 +144,6 @@ async function submit(): Promise<void> {
   const payload: KnowledgeBasePayload = {
     name: name.value.trim(),
     icon: icon.value,
-    description: description.value.trim(),
   }
   if (!props.validate) {
     close()

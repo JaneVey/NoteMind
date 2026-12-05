@@ -44,6 +44,7 @@
         v-if="activeNewTab"
         @create="createNote"
         @open-picker="showQuickSwitcher = true"
+        @create-notebook="openNotebookManager"
       />
 
       <NoteEditor
@@ -53,7 +54,9 @@
         v-model:content="noteContent"
         v-model:view-mode="viewMode"
         :note-id="activeNoteId ?? ''"
-        :wiki-link-target-title="wikiLinkTargetTitle"
+        :link-candidates="linkCandidates"
+        @commit-title="commitTitle"
+        @title-invalid="toast.error($event)"
         @change="touchActiveNote"
       />
     </div>
@@ -115,6 +118,13 @@
     v-model:visible="showCreateNotebookDialog"
     :submitting="creatingNotebook"
     @submit="handleCreateNotebook"
+  />
+
+  <UpdateLinksDialog
+    v-if="showUpdateLinks"
+    :source-count="updateLinksImpact?.sourceCount ?? 0"
+    :link-count="updateLinksImpact?.linkCount ?? 0"
+    @decide="onUpdateLinksDecision"
   />
 
   <div v-if="showNotebookManager" class="fixed inset-0 z-[100] flex items-center justify-center bg-black/20" @click.self="showNotebookManager = false">
@@ -196,7 +206,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import {
   ArrowUpRight, Check, CloudUpload, Code2, Eye, Notebook as NotebookIcon, PenLine, Pencil,
@@ -210,12 +220,13 @@ import { useNotebookSidebar } from '@/composables/useNotebookSidebar'
 import { useAuthStore } from '@/stores/authStore'
 import { useNoteStore } from '@/stores/noteStore'
 import type { Id } from '@/types/common'
-import type { NoteListItem, NoteRef, Notebook } from '@/types/note'
+import type { NoteLinkImpact, NoteListItem, NoteRef, Notebook } from '@/types/note'
 import { formatDate, formatRelativeTime } from '@/utils/format'
 import NoteAiPanel from './notebook/NoteAiPanel.vue'
 import NoteEditor from './notebook/NoteEditor.vue'
 import MoveNoteDialog from './notebook/MoveNoteDialog.vue'
 import NotebookCreateDialog from './notebook/NotebookCreateDialog.vue'
+import UpdateLinksDialog from './notebook/UpdateLinksDialog.vue'
 import NotebookGlyph from './notebook/NotebookGlyph.vue'
 import NotebookSidebar from './notebook/NotebookSidebar.vue'
 import NotebookTabs from './notebook/NotebookTabs.vue'
@@ -223,7 +234,7 @@ import NewTabPage from './notebook/NewTabPage.vue'
 import QuickSwitcher from './notebook/QuickSwitcher.vue'
 import type { ItemAction, MoveFolderOption, NoteTab } from './notebook/types'
 import type {
-  NotebookFolder, NotebookNote, RecentGroupLabel, ViewMode,
+  LinkCandidate, NotebookFolder, NotebookNote, RecentGroupLabel, ViewMode,
 } from './notebook/types'
 
 /**
@@ -280,9 +291,15 @@ const noteContent = ref('')
 const isSynced = ref(true)
 const saveError = ref<string | null>(null)
 
+const linkUpdatePolicy = ref<'ask' | 'always'>(
+  localStorage.getItem('notebook.linkUpdatePolicy') === 'always' ? 'always' : 'ask',
+)
+const showUpdateLinks = ref(false)
+const updateLinksImpact = ref<NoteLinkImpact | null>(null)
+let resolveUpdateLinks: ((decision: 'always' | 'once' | 'skip') => void) | null = null
+
 let syncTimer: ReturnType<typeof setTimeout> | null = null
-let saveInFlight = false
-let pendingSave = false
+let saveQueue: Promise<boolean> = Promise.resolve(true)
 let saveFailureNotified = false
 
 const statusModeMenuRef = ref<HTMLElement | null>(null)
@@ -311,15 +328,51 @@ const navFolders = computed<NotebookFolder[]>(
     parentId: folder.parentId,
   })),
 )
+
+/** 文件夹 id → 相对笔记本根目录的路径 */
+const folderPathById = computed(() => {
+  const byId = new Map<Id, { name: string; parentId: Id | null }>()
+  for (const folder of noteStore.folders) {
+    byId.set(folder.id, folder)
+  }
+  const cache = new Map<Id, string>()
+  const resolve = (id: Id | null): string => {
+    if (id == null) return ''
+    const cached = cache.get(id)
+    if (cached !== undefined) return cached
+    const folder = byId.get(id)
+    if (!folder) return ''
+    const parent = resolve(folder.parentId)
+    const path = parent ? `${parent}/${folder.name}` : folder.name
+    cache.set(id, path)
+    return path
+  }
+  for (const folder of noteStore.folders) {
+    resolve(folder.id)
+  }
+  return cache
+})
+
+const linkCandidates = computed<LinkCandidate[]>(() => {
+  const counts = new Map<string, number>()
+  for (const note of noteStore.notes) {
+    counts.set(note.title, (counts.get(note.title) ?? 0) + 1)
+  }
+  return noteStore.notes
+    .filter((note) => note.id !== activeNoteId.value)
+    .map((note) => ({
+      id: note.id,
+      title: note.title,
+      path: note.folderId == null ? '' : (folderPathById.value.get(note.folderId) ?? ''),
+      duplicate: (counts.get(note.title) ?? 0) > 1,
+    }))
+})
 const activeNavNote = computed(
   () => navNotes.value.find((note) => note.id === activeNoteId.value) ?? null,
 )
 const activeNoteFolderId = computed(() => activeNavNote.value?.folderId ?? null)
 const backlinkNotes = computed<NoteRef[]>(() => noteStore.noteBacklinks)
 const outgoingNotes = computed<NoteRef[]>(() => noteStore.noteLinks)
-const wikiLinkTargetTitle = computed(
-  () => navNotes.value.find((note) => note.id !== activeNoteId.value)?.title ?? null,
-)
 const backlinkCount = computed(() => backlinkNotes.value.length)
 const wordCount = computed(() => {
   const text = noteContent.value
@@ -369,11 +422,30 @@ async function openSearchResult(noteId: Id): Promise<void> {
   viewMode.value = 'writing'
 }
 
+/** 默认标题按当前目录内已有的「未命名 N」取最小未使用序号；不同目录各自计数 */
+function nextUntitledTitle(): string {
+  const folderId = selectedFolderId.value ?? null
+  const used = new Set(
+    noteStore.notes
+      .filter((note) => (note.folderId ?? null) === folderId)
+      .map((note) => note.title),
+  )
+  let index = 1
+  while (used.has(`未命名 ${index}`)) {
+    index += 1
+  }
+  return `未命名 ${index}`
+}
+
 async function createNote(): Promise<void> {
-  await createNoteWithTitle('无标题笔记')
+  await createNoteWithTitle(nextUntitledTitle())
 }
 
 async function createNoteWithTitle(title: string): Promise<void> {
+  if (noteStore.currentNotebookId === null) {
+    toast.error('还没有笔记本，请先新建一个')
+    return
+  }
   await flushSave()
   activeNewTab.value = false
   newTabOpen.value = false
@@ -419,7 +491,7 @@ async function closeTab(noteId: Id): Promise<void> {
   if (next !== null) {
     await selectNote(next)
   } else {
-    resetActiveNote()
+    showNewTabPage()
   }
 }
 
@@ -432,6 +504,8 @@ async function openNewTab(): Promise<void> {
 
 async function closeNewTab(): Promise<void> {
   if (!newTabOpen.value) return
+  // 没有其他标签时它是唯一页面，关闭按钮保留但不生效
+  if (activeNewTab.value && openTabIds.value.length === 0) return
   newTabOpen.value = false
   if (!activeNewTab.value) return
 
@@ -440,7 +514,7 @@ async function closeNewTab(): Promise<void> {
   if (last !== null) {
     await selectNote(last)
   } else {
-    resetActiveNote()
+    showNewTabPage()
   }
 }
 
@@ -467,9 +541,7 @@ function reorderTabs(noteIds: Id[]): void {
 async function closeAllTabs(): Promise<void> {
   await flushSave()
   openTabIds.value = []
-  newTabOpen.value = false
-  activeNewTab.value = false
-  resetActiveNote()
+  showNewTabPage()
 }
 
 function selectStatusViewMode(mode: ViewMode): void {
@@ -484,38 +556,104 @@ function touchActiveNote(): void {
   syncTimer = setTimeout(() => { void flushSave() }, SAVE_DEBOUNCE_MS)
 }
 
-async function flushSave(): Promise<void> {
+function flushSave(updateLinks = false): Promise<boolean> {
   if (syncTimer) {
     clearTimeout(syncTimer)
     syncTimer = null
   }
   const noteId = activeNoteId.value
+  if (noteId === null) return Promise.resolve(true)
+
+  // 串行化保存：标题提交要拿到真实的成功/失败结果，不能吞掉排队中的一次
+  saveQueue = saveQueue.then(() => saveNow(noteId, updateLinks))
+  return saveQueue
+}
+
+async function saveNow(noteId: Id, updateLinks: boolean): Promise<boolean> {
+  const ok = await noteStore.saveNote(noteId, {
+    title: noteTitle.value,
+    contentMd: noteContent.value,
+    updateLinks,
+  })
+  isSynced.value = ok
+  saveError.value = ok ? null : noteStore.error
+  if (ok) {
+    saveFailureNotified = false
+  } else if (!saveFailureNotified) {
+    saveFailureNotified = true
+    toast.error(noteStore.error ?? '保存失败')
+  }
+  return ok
+}
+
+async function decideUpdateLinks(noteId: Id): Promise<{
+  decision: 'always' | 'once' | 'skip'
+  impact: NoteLinkImpact | null
+}> {
+  const impact = await noteStore.linkImpact(noteId)
+  if (!impact) {
+    toast.error('统计链接影响失败，本次不改写链接')
+    return { decision: 'skip', impact: null }
+  }
+  if (impact.sourceCount === 0) {
+    return { decision: 'once', impact }
+  }
+  if (linkUpdatePolicy.value === 'always') {
+    return { decision: 'always', impact }
+  }
+
+  updateLinksImpact.value = impact
+  showUpdateLinks.value = true
+  const decision = await new Promise<'always' | 'once' | 'skip'>((resolve) => {
+    resolveUpdateLinks = resolve
+  })
+  showUpdateLinks.value = false
+  if (decision === 'always') {
+    linkUpdatePolicy.value = 'always'
+    localStorage.setItem('notebook.linkUpdatePolicy', 'always')
+  }
+  return { decision, impact }
+}
+
+function onUpdateLinksDecision(decision: 'always' | 'once' | 'skip'): void {
+  resolveUpdateLinks?.(decision)
+  resolveUpdateLinks = null
+}
+
+async function commitTitle(value: string): Promise<void> {
+  const noteId = activeNoteId.value
   if (noteId === null) return
-  if (saveInFlight) {
-    pendingSave = true
+  const previous = noteTitle.value
+  const nextTitle = value.trim()
+  if (!nextTitle || nextTitle === previous) {
+    noteTitle.value = previous
     return
   }
-  saveInFlight = true
-  try {
-    const ok = await noteStore.saveNote(noteId, {
-      title: noteTitle.value,
-      contentMd: noteContent.value,
-    })
-    isSynced.value = ok
-    saveError.value = ok ? null : noteStore.error
-    if (ok) {
-      saveFailureNotified = false
-    } else if (!saveFailureNotified) {
-      saveFailureNotified = true
-      toast.error(noteStore.error ?? '保存失败')
-    }
-  } finally {
-    saveInFlight = false
-    if (pendingSave) {
-      pendingSave = false
-      void flushSave()
-    }
+
+  const { decision } = await decideUpdateLinks(noteId)
+  // 等待弹窗期间可能已经切到别的笔记，这时不能再改当前标题
+  if (activeNoteId.value !== noteId) return
+  noteTitle.value = nextTitle
+  const ok = await flushSave(decision !== 'skip')
+  if (!ok) {
+    if (activeNoteId.value === noteId) noteTitle.value = previous
+    toast.error(noteStore.error ?? '重命名失败')
+    return
   }
+  toast.success('笔记已重命名')
+}
+
+/** 源文档被后端改写后重新载入，避免下一次保存把旧正文写回去 */
+async function reloadActiveNote(): Promise<void> {
+  const id = activeNoteId.value
+  if (id === null) return
+  const note = await noteStore.openNote(id)
+  if (!note) return
+  noteTitle.value = note.title
+  noteContent.value = note.contentMd
+  isSynced.value = true
+  await nextTick()
+  noteEditorRef.value?.reloadContent()
 }
 
 const showNotebookManager = ref(false)
@@ -601,12 +739,19 @@ function resetActiveNote(): void {
   isSynced.value = true
 }
 
+/** 没有任何标签页时回到新标签页；它是空状态下的唯一页面 */
+function showNewTabPage(): void {
+  resetActiveNote()
+  newTabOpen.value = true
+  activeNewTab.value = true
+}
+
 async function selectFirstNote(): Promise<void> {
   const first = noteStore.notes[0]
   if (first) {
     await selectNote(first.id)
   } else {
-    resetActiveNote()
+    showNewTabPage()
   }
 }
 
@@ -716,6 +861,10 @@ async function removeNotebook(notebook: Notebook): Promise<void> {
 }
 
 async function openCreateFolder(): Promise<void> {
+  if (noteStore.currentNotebookId === null) {
+    toast.error('还没有笔记本，请先新建一个')
+    return
+  }
   let created = false
   const name = await inputDialog.open({
     title: '新建文件夹',
@@ -815,13 +964,19 @@ async function handleDropFolder(payload: { folderId: Id; parentId: Id | null }):
 
 async function handleDropNote(payload: { noteId: Id; folderId: Id | null }): Promise<void> {
   if (noteStore.currentNotebookId === null) return
+  const { decision, impact } = await decideUpdateLinks(payload.noteId)
   const ok = await noteStore.moveNote(payload.noteId, {
     notebookId: noteStore.currentNotebookId,
     folderId: payload.folderId,
+    updateLinks: decision !== 'skip',
   })
   if (!ok) {
     toast.error(noteStore.error ?? '移动失败')
     return
+  }
+  const activeId = activeNoteId.value
+  if (activeId !== null && activeId !== payload.noteId && impact?.sourceNoteIds.includes(activeId)) {
+    await reloadActiveNote()
   }
   toast.success(payload.folderId === null ? '已移到未分类' : '已移动到文件夹')
 }
@@ -835,14 +990,20 @@ async function confirmMoveNote(folderId: Id | null): Promise<void> {
   const noteId = movingNoteId.value
   showMoveDialog.value = false
   if (noteId === null || noteStore.currentNotebookId === null) return
+  const { decision, impact } = await decideUpdateLinks(noteId)
   const ok = await noteStore.moveNote(noteId, {
     notebookId: noteStore.currentNotebookId,
     folderId,
+    updateLinks: decision !== 'skip',
   })
   movingNoteId.value = null
   if (!ok) {
     toast.error(noteStore.error ?? '移动失败')
     return
+  }
+  const activeId = activeNoteId.value
+  if (activeId !== null && activeId !== noteId && impact?.sourceNoteIds.includes(activeId)) {
+    await reloadActiveNote()
   }
   toast.success(folderId === null ? '已移到未分类' : '已移动到文件夹')
 }
@@ -900,16 +1061,35 @@ async function renameNote(noteId: Id): Promise<void> {
     title: '重命名笔记',
     placeholder: '笔记标题',
     initialValue: note.title,
+    validate: (value) => {
+      const trimmed = value.trim()
+      if (!trimmed) return '标题不能为空'
+      if (trimmed.includes('/')) return '标题不能包含 /'
+      const duplicated = noteStore.notes.some((item) => item.id !== noteId
+        && item.folderId === note.folderId
+        && item.title === trimmed)
+      return duplicated ? '同一文件夹下已存在同名笔记' : null
+    },
   })
   if (title === null) return
+  const trimmed = title.trim()
+  if (trimmed === note.title) return
 
-  const ok = await noteStore.saveNote(noteId, { title })
+  const { decision, impact } = await decideUpdateLinks(noteId)
+  const ok = await noteStore.saveNote(noteId, {
+    title: trimmed,
+    updateLinks: decision !== 'skip',
+  })
   if (!ok) {
     toast.error(noteStore.error ?? '重命名失败')
     return
   }
   if (activeNoteId.value === noteId) {
-    noteTitle.value = title
+    noteTitle.value = trimmed
+  }
+  const activeId = activeNoteId.value
+  if (activeId !== null && activeId !== noteId && impact?.sourceNoteIds.includes(activeId)) {
+    await reloadActiveNote()
   }
   toast.success('笔记已重命名')
 }

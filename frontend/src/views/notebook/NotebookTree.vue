@@ -11,6 +11,7 @@
       :style="{ paddingLeft: `${row.depth * 14}px` }"
       :data-folder-id="row.folder.folder.id"
       draggable="true"
+      @click="onFolderRowClick(row.folder)"
       @dragstart="onFolderDragStart($event, row.folder.folder.id)"
       @dragend="onNoteDragEnd"
     >
@@ -194,6 +195,13 @@ const dragOverRoot = ref(false)
 
 function hasChildren(node: FolderNode): boolean {
   return node.children.length > 0 || node.notes.length > 0
+}
+
+/** 整行点击展开/折叠；文件夹名自己的点击会继续冒泡到这里，选中与展开同时生效 */
+function onFolderRowClick(node: FolderNode): void {
+  if (hasChildren(node)) {
+    emit('toggle-folder', node.folder.id)
+  }
 }
 
 function isDropSubtree(row: TreeRow): boolean {

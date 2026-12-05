@@ -4,7 +4,6 @@ import type { KnowledgeBase, KnowledgeDocument } from '@/types/knowledge'
 
 export interface KnowledgeBasePayload {
   name: string
-  description?: string
   icon?: string
   sortOrder?: number
 }

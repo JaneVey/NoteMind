@@ -138,22 +138,36 @@ public class ConversationServiceImpl implements ConversationService {
 
     @Override
     @Transactional(rollbackFor = Exception.class)
-    public void deleteMessages(Long userId, Long conversationId, List<Long> messageIds) {
+    public boolean deleteMessages(Long userId, Long conversationId, List<Long> messageIds) {
         requireOwned(userId, conversationId);
         if (messageIds == null || messageIds.isEmpty()) {
-            return;
+            return false;
         }
         int deleted = messageMapper.delete(new LambdaQueryWrapper<AiMessage>()
                 .eq(AiMessage::getUserId, userId)
                 .eq(AiMessage::getConversationId, conversationId)
                 .in(AiMessage::getId, messageIds));
-        if (deleted > 0) {
-            conversationMapper.update(null, new LambdaUpdateWrapper<AiConversation>()
-                    .eq(AiConversation::getId, conversationId)
-                    .eq(AiConversation::getUserId, userId)
-                    .setSql("message_count = GREATEST(message_count - {0}, 0)", deleted)
-                    .set(AiConversation::getUpdatedAt, OffsetDateTime.now()));
+        if (deleted == 0) {
+            return false;
         }
+
+        // 以实际剩余条数为准：message_count 是冗余计数，不能拿它判断对话是否真的空了
+        Long remaining = messageMapper.selectCount(new LambdaQueryWrapper<AiMessage>()
+                .eq(AiMessage::getUserId, userId)
+                .eq(AiMessage::getConversationId, conversationId));
+        if (remaining != null && remaining == 0) {
+            conversationMapper.delete(new LambdaQueryWrapper<AiConversation>()
+                    .eq(AiConversation::getId, conversationId)
+                    .eq(AiConversation::getUserId, userId));
+            return true;
+        }
+
+        conversationMapper.update(null, new LambdaUpdateWrapper<AiConversation>()
+                .eq(AiConversation::getId, conversationId)
+                .eq(AiConversation::getUserId, userId)
+                .setSql("message_count = GREATEST(message_count - {0}, 0)", deleted)
+                .set(AiConversation::getUpdatedAt, OffsetDateTime.now()));
+        return false;
     }
 
     @Override

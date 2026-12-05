@@ -7,8 +7,9 @@ import {
 } from '@/api/folder'
 import {
   createNote as createNoteApi, deleteNote as deleteNoteApi, getNote as fetchNoteApi,
-  getNoteBacklinks as fetchNoteBacklinksApi, getNoteLinks as fetchNoteLinksApi,
-  getNotes as fetchNotesApi, moveNote as moveNoteApi, updateNote as updateNoteApi,
+  getNoteBacklinks as fetchNoteBacklinksApi, getNoteLinkImpact as fetchNoteLinkImpactApi,
+  getNoteLinks as fetchNoteLinksApi, getNotes as fetchNotesApi, moveNote as moveNoteApi,
+  updateNote as updateNoteApi,
 } from '@/api/note'
 import {
   createNotebook as createNotebookApi, deleteNotebook as deleteNotebookApi,
@@ -16,8 +17,8 @@ import {
 } from '@/api/notebook'
 import type { Id } from '@/types/common'
 import type {
-  Folder, FolderPayload, MoveNoteRequest, Note, NoteListItem, NoteRef, Notebook, NotebookPayload,
-  UpdateNoteRequest, UpdateNotebookRequest,
+  Folder, FolderPayload, MoveNoteRequest, Note, NoteLinkImpact, NoteListItem, NoteRef, Notebook,
+  NotebookPayload, UpdateNoteRequest, UpdateNotebookRequest,
 } from '@/types/note'
 
 export const useNoteStore = defineStore('note', () => {
@@ -41,6 +42,12 @@ export const useNoteStore = defineStore('note', () => {
   function fail(action: string, cause: unknown): void {
     errorCode.value = cause instanceof ApiError ? cause.code : null
     error.value = cause instanceof Error ? `${action}：${cause.message}` : `${action}失败`
+  }
+
+  /** 成功路径要同时清掉上一次的文案与错误码，否则页面上会弹出过期提示 */
+  function clearError(): void {
+    error.value = null
+    errorCode.value = null
   }
 
   async function loadNotebookData(): Promise<void> {
@@ -114,7 +121,7 @@ export const useNoteStore = defineStore('note', () => {
   async function deleteNotebook(id: Id, force = false): Promise<boolean> {
     try {
       await deleteNotebookApi(id, force)
-      errorCode.value = null
+      clearError()
       notebooks.value = notebooks.value.filter((item) => item.id !== id)
       if (currentNotebookId.value === id) {
         currentNotebookId.value = notebooks.value[0]?.id ?? null
@@ -131,7 +138,11 @@ export const useNoteStore = defineStore('note', () => {
   }
 
   async function createFolder(name: string, parentId: Id | null = null): Promise<Folder | null> {
-    if (currentNotebookId.value === null) return null
+    if (currentNotebookId.value === null) {
+      error.value = '还没有笔记本，请先新建一个'
+      errorCode.value = null
+      return null
+    }
     try {
       const folder = await createFolderApi({
         notebookId: currentNotebookId.value,
@@ -173,7 +184,7 @@ export const useNoteStore = defineStore('note', () => {
   async function deleteFolder(id: Id, force = false): Promise<boolean> {
     try {
       await deleteFolderApi(id, force)
-      errorCode.value = null
+      clearError()
       folders.value = folders.value.filter((item) => item.id !== id)
       await loadNotebookData()
       return true
@@ -219,8 +230,22 @@ export const useNoteStore = defineStore('note', () => {
     }
   }
 
+  /** 改名或移动前统计会被影响的源笔记；失败返回 null，调用方按「不改链接」处理 */
+  async function linkImpact(id: Id): Promise<NoteLinkImpact | null> {
+    try {
+      return await fetchNoteLinkImpactApi(id)
+    } catch (cause) {
+      fail('统计链接影响', cause)
+      return null
+    }
+  }
+
   async function createNote(folderId: Id | null = null, title = '无标题笔记'): Promise<Note | null> {
-    if (currentNotebookId.value === null) return null
+    if (currentNotebookId.value === null) {
+      error.value = '还没有笔记本，请先新建一个'
+      errorCode.value = null
+      return null
+    }
     try {
       const note = await createNoteApi({
         notebookId: currentNotebookId.value,
@@ -241,7 +266,7 @@ export const useNoteStore = defineStore('note', () => {
     saving.value = true
     try {
       const updated = await updateNoteApi(id, data)
-      currentNote.value = updated
+      if (currentNote.value?.id === id) currentNote.value = updated
       const index = notes.value.findIndex((item) => item.id === id)
       if (index >= 0) {
         notes.value[index] = {
@@ -330,6 +355,7 @@ export const useNoteStore = defineStore('note', () => {
     fetchNotes,
     openNote,
     loadLinks,
+    linkImpact,
     createNote,
     saveNote,
     deleteNote,

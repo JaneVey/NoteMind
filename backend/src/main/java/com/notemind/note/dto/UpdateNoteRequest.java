@@ -16,4 +16,7 @@ public class UpdateNoteRequest {
     private String contentMd;
 
     private Boolean pinned;
+
+    /** 标题变化时是否同步改写引用了这篇笔记的源文档；默认不改 */
+    private Boolean updateLinks;
 }

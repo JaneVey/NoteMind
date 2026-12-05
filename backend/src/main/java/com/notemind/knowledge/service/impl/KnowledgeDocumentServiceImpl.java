@@ -123,22 +123,27 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
             }
         }
 
+        OffsetDateTime now = OffsetDateTime.now();
         LambdaUpdateWrapper<KnowledgeDocument> wrapper = new LambdaUpdateWrapper<KnowledgeDocument>()
                 .eq(KnowledgeDocument::getId, documentId)
                 .eq(KnowledgeDocument::getUserId, userId);
         if (request.getFileName() != null) {
             wrapper.set(KnowledgeDocument::getFileName, fileName);
+            document.setFileName(fileName);
         }
         if (request.getTags() != null) {
             // 空串是"清空标签"的显式表达
-            wrapper.set(KnowledgeDocument::getTags,
-                    request.getTags().isBlank() ? null : request.getTags().trim());
+            String tags = request.getTags().isBlank() ? null : request.getTags().trim();
+            wrapper.set(KnowledgeDocument::getTags, tags);
+            document.setTags(tags);
         }
         if (moving) {
             wrapper.set(KnowledgeDocument::getKnowledgeBaseId, targetBaseId);
+            document.setKnowledgeBaseId(targetBaseId);
         }
-        wrapper.set(KnowledgeDocument::getUpdatedAt, OffsetDateTime.now());
+        wrapper.set(KnowledgeDocument::getUpdatedAt, now);
         documentMapper.update(null, wrapper);
+        document.setUpdatedAt(now);
 
         if (moving) {
             // 知识块冗余了 knowledge_base_id，移动时要一起改，否则按知识库检索会漏
@@ -146,7 +151,8 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
                     .eq(KnowledgeChunk::getDocumentId, documentId)
                     .set(KnowledgeChunk::getKnowledgeBaseId, targetBaseId));
         }
-        return toVO(requireOwned(userId, documentId));
+        // 复用开头查出的实体组装响应：省掉一次查询，excerpt 也取自同一份 rawContent
+        return toVO(document);
     }
 
     @Override
@@ -241,9 +247,18 @@ public class KnowledgeDocumentServiceImpl implements KnowledgeDocumentService {
         vo.setChunkStatus(document.getChunkStatus());
         vo.setChunkCount(document.getChunkCount());
         vo.setTags(document.getTags());
+        // 列表 SQL 用 LEFT(raw_content, 140)，单条更新也要带回同样的缩略图
+        vo.setExcerpt(excerptOf(document.getRawContent()));
         vo.setErrorMessage(document.getErrorMessage());
         vo.setImportedAt(document.getImportedAt());
         vo.setCreatedAt(document.getCreatedAt());
         vo.setUpdatedAt(document.getUpdatedAt());
+    }
+
+    private String excerptOf(String rawContent) {
+        if (rawContent == null || rawContent.isEmpty()) {
+            return null;
+        }
+        return rawContent.length() <= 140 ? rawContent : rawContent.substring(0, 140);
     }
 }

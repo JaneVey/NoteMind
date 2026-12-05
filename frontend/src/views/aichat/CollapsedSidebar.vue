@@ -11,8 +11,8 @@
       <button class="collapsed-tool" title="搜索聊天" @click="emit('search')">
         <Search class="h-6 w-6" />
       </button>
-      <button class="collapsed-tool" title="查看收藏聊天" @click="openList($event, 'pinned')">
-        <Star class="h-6 w-6" />
+      <button v-if="pinnedConversations.length" class="collapsed-tool" title="查看置顶聊天" @click="openList($event, 'pinned')">
+        <Pin class="h-6 w-6" />
       </button>
       <button class="collapsed-tool" title="查看聊天" @click="openList($event, 'chat')">
         <MessageCircle class="h-6 w-6" />
@@ -23,7 +23,7 @@
   <Teleport to="body">
     <div v-if="listType" class="fixed inset-0 z-[89]" @click="closeList" />
     <section v-if="listType" class="collapsed-list-popup" :style="listStyle">
-      <h2>{{ listType === 'pinned' ? '收藏' : '最近聊天' }}</h2>
+      <h2>{{ listType === 'pinned' ? '置顶' : '最近聊天' }}</h2>
       <div class="collapsed-list-content scrollbar-thin">
         <template v-if="listType === 'pinned'">
           <ConversationRow
@@ -35,7 +35,7 @@
             @unpin="emit('unpin', $event)"
             @menu="emit('menu', $event)"
           />
-          <p v-if="!pinnedConversations.length" class="px-4 py-4 text-sm text-zinc-400">暂无收藏聊天</p>
+          <p v-if="!pinnedConversations.length" class="px-4 py-4 text-sm text-zinc-400">暂无置顶聊天</p>
         </template>
 
         <template v-else>
@@ -56,7 +56,7 @@
 
 <script setup lang="ts">
 import { ref } from 'vue'
-import { MessageCircle, PanelLeftOpen, Search, Sparkles, SquarePen, Star } from 'lucide-vue-next'
+import { MessageCircle, PanelLeftOpen, Pin, Search, Sparkles, SquarePen } from 'lucide-vue-next'
 import type { Conversation } from '@/types/ai'
 import type { Id } from '@/types/common'
 import ConversationRow from './ConversationRow.vue'
@@ -67,7 +67,7 @@ type ListType = 'pinned' | 'chat'
 defineProps<{
   /** 「聊天」分组的会话（与展开态同一份列表，由父组件传入，本组件不另存一份） */
   conversations: ConversationSummary[]
-  /** 「收藏」分组的会话 */
+  /** 「置顶」分组的会话 */
   pinnedConversations: ConversationSummary[]
 }>()
 

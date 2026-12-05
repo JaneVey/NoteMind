@@ -26,7 +26,7 @@ const ALLOWED_TAGS = [
   'mark', 'a',
 ]
 
-const ALLOWED_ATTR = ['class', 'contenteditable', 'href', 'target', 'rel']
+const ALLOWED_ATTR = ['class', 'contenteditable', 'href', 'target', 'rel', 'data-target', 'title']
 
 /** 清洗一段 HTML。全站所有 v-html 的输入都应经过它 */
 export function sanitizeHtml(html: string): string {
@@ -37,10 +37,20 @@ export function escapeHtml(value: string): string {
   return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
+/**
+ * 双链 chip：显示末段标题，完整目标放在 data-target。
+ * 编辑回写时若只读 textContent，会把 `[[文件夹/标题]]` 丢成 `[[标题]]`。
+ */
+function wikilinkHtml(target: string): string {
+  const display = target.split('/').filter(Boolean).pop() ?? target
+  const safeTarget = target.replace(/"/g, '&quot;')
+  return `<span class="wikilink-chip" data-target="${safeTarget}" title="${safeTarget}" contenteditable="false">${display}</span>`
+}
+
 /** 行内标记：双链、粗体、删除线、行内码、斜体 */
 function buildInline(value: string): string {
   return escapeHtml(value)
-    .replace(/\[\[(.*?)\]\]/g, '<span class="wikilink-chip" contenteditable="false">$1</span>')
+    .replace(/\[\[(.*?)\]\]/g, (_match, target: string) => wikilinkHtml(target))
     .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
     .replace(/~~(.*?)~~/g, '<s>$1</s>')
     .replace(/`(.*?)`/g, '<code>$1</code>')
@@ -207,6 +217,7 @@ function renderTextBlock(value: string): string {
 /** 行内标记。文本已经过 escapeHtml */
 function inline(text: string): string {
   return text
+    .replace(/\[\[(.*?)\]\]/g, (_match, target: string) => wikilinkHtml(target))
     .replace(/`(.*?)`/g, '<code>$1</code>')
     .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
     .replace(/\*(.*?)\*/g, '<em>$1</em>')
