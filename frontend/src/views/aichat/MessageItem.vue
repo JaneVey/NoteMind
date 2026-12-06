@@ -1,5 +1,5 @@
 <template>
-  <div v-if="message.role === 'user'" class="flex items-center gap-3">
+  <div v-if="message.role === 'user'" class="group flex items-center gap-3">
     <input
       v-if="selectable"
       type="checkbox"
@@ -7,9 +7,50 @@
       :checked="selected"
       @change="emit('toggle-select')"
     />
-    <div class="flex flex-1 justify-end">
+
+    <div v-if="editing" class="flex flex-1 flex-col items-end gap-2">
+      <textarea
+        ref="editRef"
+        v-model="editText"
+        rows="2"
+        class="edit-box"
+        placeholder="修改这条提问"
+        @keydown="onEditKeydown"
+      />
+      <div class="flex items-center gap-2">
+        <button class="edit-text-button" @click="cancelEdit">取消</button>
+        <button class="edit-text-button primary" :disabled="!canSubmitEdit" @click="submitEdit">发送</button>
+      </div>
+    </div>
+
+    <div v-else class="flex min-w-0 flex-1 flex-col items-end">
       <div class="max-w-[78%] rounded-2xl bg-[#e8f4ee] px-4 py-3 text-sm leading-7 text-zinc-800">
         <span class="whitespace-pre-wrap">{{ message.content }}</span>
+      </div>
+      <div
+        v-if="message.content"
+        class="message-actions justify-end"
+        :class="latest ? '' : 'opacity-0 transition-opacity group-hover:opacity-100'"
+      >
+        <div v-if="questionVersionTotal > 1" class="version-nav">
+          <button :disabled="questionVersionIndex <= 0" title="上一个提问版本"
+                  @click="emit('switch-question-version', -1)">
+            <ChevronLeft class="h-4 w-4" />
+          </button>
+          <span>{{ questionVersionIndex + 1 }}/{{ questionVersionTotal }}</span>
+          <button :disabled="questionVersionIndex >= questionVersionTotal - 1" title="下一个提问版本"
+                  @click="emit('switch-question-version', 1)">
+            <ChevronRight class="h-4 w-4" />
+          </button>
+        </div>
+
+        <button class="action-button" title="复制" @click="copyUserMessage">
+          <Check v-if="copied" class="h-4 w-4 text-[#2f8c6b]" />
+          <Copy v-else class="h-4 w-4" />
+        </button>
+        <button class="action-button" title="编辑" :disabled="busy || contextFull || !isPersisted" @click="startEdit">
+          <Pencil class="h-4 w-4" />
+        </button>
       </div>
     </div>
   </div>
@@ -40,10 +81,11 @@
         {{ message.reasoningContent }}
       </div>
 
-      <!-- 流式过程中按纯文本显示，避免半个 Markdown 结构反复重排 -->
-      <div v-if="message.streaming" class="whitespace-pre-wrap">
-        {{ message.content }}<span class="animate-pulse">▍</span>
+      <!-- 还没吐出正文时用三点等待；有正文后按节流后的快照渲染 Markdown -->
+      <div v-if="message.streaming && !message.content" class="typing-dots">
+        <span></span><span></span><span></span>
       </div>
+      <div v-else-if="message.streaming" class="chat-markdown" v-html="renderedStreaming" />
       <div v-else class="chat-markdown" v-html="renderedContent" />
 
       <p v-if="message.error" class="mt-1 text-xs text-red-500">{{ message.error }}</p>
@@ -75,7 +117,7 @@
           </div>
         </div>
 
-        <button class="action-button" title="重新生成" :disabled="!canRetry" @click="emit('retry')">
+        <button class="action-button" title="重新生成" :disabled="!canRetry || contextFull" @click="emit('retry')">
           <RefreshCw class="h-4 w-4" />
         </button>
 
@@ -106,6 +148,18 @@
           </div>
         </div>
       </div>
+
+      <div v-if="contextHint" class="context-hint" :class="contextHint === 'full' ? 'context-hint-full' : ''">
+        <span>
+          {{ contextHint === 'full'
+            ? '当前对话已接近模型上下文上限，无法继续提问。'
+            : '当前对话已使用大部分上下文，继续追问可能丢失较早的内容。' }}
+        </span>
+        <template v-if="contextHint === 'full'">
+          <button class="context-hint-action" @click="emit('trim-context')">清理较早对话</button>
+          <button class="context-hint-action" @click="emit('new-chat')">开启新对话</button>
+        </template>
+      </div>
     </div>
 
     <MessageNoteDialog v-if="noteDialogOpen" :content="message.content" @close="noteDialogOpen = false" />
@@ -119,9 +173,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import {
-  Check, ChevronLeft, ChevronRight, Copy, MoreHorizontal, NotebookPen, RefreshCw, Share2, ThumbsDown,
+  Check, ChevronLeft, ChevronRight, Copy, MoreHorizontal, NotebookPen, Pencil, RefreshCw, Share2, ThumbsDown,
   Trash2, Volume2, VolumeX,
 } from 'lucide-vue-next'
 import FeedbackDialog from '@/components/common/FeedbackDialog.vue'
@@ -133,29 +187,42 @@ import MessageNoteDialog from './MessageNoteDialog.vue'
 
 /**
  * 单条消息。用户消息是气泡，助手消息直接排在页面背景上（不套边框与底色）；
- * 助手回答按 Markdown 渲染，并在下方提供复制、重新生成、记笔记、朗读、更多等操作。
+ * 两者都有操作栏：用户消息可复制，助手消息另有重新生成、记笔记、朗读等。
  */
 const props = withDefaults(defineProps<{
   message: ChatMessage
-  /** 是否为最新一条回答：工具栏常驻，其余消息悬停才显示 */
+  /** 是否属于最新一轮：工具栏常驻，其余消息悬停才显示 */
   latest?: boolean
   /** 是否处于多选删除模式 */
   selectable?: boolean
   selected?: boolean
   /** 侧边栏暂无多选删除，隐藏这一项 */
   deletable?: boolean
+  /** 正在生成回答：此时不允许编辑提问 */
+  busy?: boolean
+  /** 上下文用量提示；只挂在最新一条回答上 */
+  contextHint?: 'warn' | 'full' | null
+  /** 上下文已满：重新生成与编辑提问都会再吃一次上下文，一并禁用 */
+  contextFull?: boolean
 }>(), {
   latest: false,
   selectable: false,
   selected: false,
   deletable: true,
+  busy: false,
+  contextHint: null,
+  contextFull: false,
 })
 
 const emit = defineEmits<{
   retry: []
   'switch-version': [delta: number]
+  'switch-question-version': [delta: number]
+  'edit-question': [content: string]
   'toggle-select': []
   'enter-selection': []
+  'new-chat': []
+  'trim-context': []
 }>()
 
 const showReasoning = ref(false)
@@ -166,6 +233,33 @@ const copied = ref(false)
 let copiedTimer: number | null = null
 
 const renderedContent = computed(() => renderMarkdown(props.message.content))
+
+/** 流式渲染间隔。每个分片都重新解析整段 Markdown 会让长回答明显卡顿 */
+const STREAM_RENDER_INTERVAL = 80
+const streamedContent = ref(props.message.content)
+let streamTimer: number | null = null
+
+watch(
+  () => [props.message.streaming, props.message.content] as const,
+  ([streaming, content]) => {
+    if (!streaming) {
+      streamedContent.value = content
+      if (streamTimer !== null) {
+        window.clearTimeout(streamTimer)
+        streamTimer = null
+      }
+      return
+    }
+    if (streamTimer !== null) return
+    streamTimer = window.setTimeout(() => {
+      streamTimer = null
+      streamedContent.value = props.message.content
+    }, STREAM_RENDER_INTERVAL)
+  },
+)
+
+/** 光标不跟在正文后面：正文自己会流，多一个粗竖线反而显脏 */
+const renderedStreaming = computed(() => renderMarkdown(streamedContent.value || props.message.content))
 const plainText = computed(() => {
   const container = document.createElement('div')
   container.innerHTML = renderedContent.value
@@ -191,8 +285,56 @@ function formatDuration(ms: number): string {
 
 const versionIndex = computed(() => props.message.versionIndex ?? 0)
 const versionTotal = computed(() => props.message.versionTotal ?? 1)
-// 本地流式消息没有服务端 id，必须先等刷新出真实 id 才能重试
-const canRetry = computed(() => typeof props.message.id === 'number')
+const questionVersionIndex = computed(() => props.message.questionVersionIndex ?? 0)
+const questionVersionTotal = computed(() => props.message.questionVersionTotal ?? 1)
+// 本地流式消息没有服务端 id，必须先等刷新出真实 id 才能重试或编辑
+const isPersisted = computed(() => typeof props.message.id === 'number')
+const canRetry = computed(() => isPersisted.value)
+
+const editing = ref(false)
+const editText = ref('')
+const editRef = ref<HTMLTextAreaElement | null>(null)
+const canSubmitEdit = computed(() => {
+  const text = editText.value.trim()
+  return text.length > 0 && text !== props.message.content.trim()
+})
+
+function startEdit(): void {
+  if (props.busy || !isPersisted.value) return
+  editText.value = props.message.content
+  editing.value = true
+  void nextTick(() => {
+    const element = editRef.value
+    if (!element) return
+    element.focus()
+    element.setSelectionRange(element.value.length, element.value.length)
+  })
+}
+
+function cancelEdit(): void {
+  editing.value = false
+  editText.value = ''
+}
+
+function submitEdit(): void {
+  if (!canSubmitEdit.value) return
+  const text = editText.value.trim()
+  cancelEdit()
+  emit('edit-question', text)
+}
+
+function onEditKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    cancelEdit()
+    return
+  }
+  // 中文输入法选词时的回车不算提交
+  if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+    event.preventDefault()
+    submitEdit()
+  }
+}
 
 const copyMenuRef = ref<HTMLElement | null>(null)
 const { isOpen: showCopyMenu, toggle: toggleCopyMenu, close: closeCopyMenu } = useDropdown(copyMenuRef)
@@ -200,21 +342,43 @@ const moreMenuRef = ref<HTMLElement | null>(null)
 const { isOpen: showMoreMenu, toggle: toggleMoreMenu, close: closeMoreMenu } = useDropdown(moreMenuRef)
 const toast = useToast()
 
-async function copy(mode: 'markdown' | 'text'): Promise<void> {
-  const text = mode === 'markdown' ? props.message.content : plainText.value
+function flashCopied(): void {
+  copied.value = true
+  if (copiedTimer !== null) window.clearTimeout(copiedTimer)
+  copiedTimer = window.setTimeout(() => {
+    copied.value = false
+  }, 1500)
+}
+
+async function writeClipboard(text: string): Promise<boolean> {
   try {
     await navigator.clipboard.writeText(text)
-    copied.value = true
-    if (copiedTimer !== null) window.clearTimeout(copiedTimer)
-    copiedTimer = window.setTimeout(() => {
-      copied.value = false
-    }, 1500)
-    toast.success(mode === 'markdown' ? '已复制 Markdown' : '已复制纯文本')
+    return true
   } catch (error) {
     console.error('复制失败', error)
-    toast.error('复制失败，请手动选择文本')
+    return false
   }
+}
+
+async function copy(mode: 'markdown' | 'text'): Promise<void> {
+  const text = mode === 'markdown' ? props.message.content : plainText.value
   closeCopyMenu()
+  if (!(await writeClipboard(text))) {
+    toast.error('复制失败，请手动选择文本')
+    return
+  }
+  flashCopied()
+  toast.success(mode === 'markdown' ? '已复制 Markdown' : '已复制纯文本')
+}
+
+/** 用户提问是纯文本输入，没有 Markdown 与纯文本之分 */
+async function copyUserMessage(): Promise<void> {
+  if (!(await writeClipboard(props.message.content))) {
+    toast.error('复制失败，请手动选择文本')
+    return
+  }
+  flashCopied()
+  toast.success('已复制')
 }
 
 function toggleSpeak(): void {
@@ -245,6 +409,7 @@ function openFeedback(): void {
 
 onBeforeUnmount(() => {
   if (copiedTimer !== null) window.clearTimeout(copiedTimer)
+  if (streamTimer !== null) window.clearTimeout(streamTimer)
   if (speaking.value) window.speechSynthesis.cancel()
 })
 </script>
@@ -268,6 +433,28 @@ onBeforeUnmount(() => {
 .chat-markdown :deep(pre code) { background: transparent; padding: 0; font-size: 13px; line-height: 1.6; }
 .chat-markdown :deep(blockquote) { margin: 0 0 10px; border-left: 3px solid #d4d4d8; padding-left: 12px; color: #71717a; }
 .chat-markdown :deep(a) { color: #2f8c6b; text-decoration: underline; }
+
+.typing-dots {
+  display: inline-flex;
+  gap: 4px;
+  padding: 8px 0;
+}
+
+.typing-dots span {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: #b4b4b8;
+  animation: typing-blink 1.2s ease-in-out infinite;
+}
+
+.typing-dots span:nth-child(2) { animation-delay: 0.2s; }
+.typing-dots span:nth-child(3) { animation-delay: 0.4s; }
+
+@keyframes typing-blink {
+  0%, 80%, 100% { opacity: 0.25; }
+  40% { opacity: 1; }
+}
 
 .message-actions {
   display: flex;
@@ -295,6 +482,82 @@ onBeforeUnmount(() => {
 .action-button:disabled {
   opacity: 0.4;
   cursor: not-allowed;
+}
+
+.edit-box {
+  width: 100%;
+  resize: none;
+  border: 1px solid #b9dfcd;
+  border-radius: 12px;
+  background: #ffffff;
+  padding: 10px 14px;
+  font-size: 14px;
+  line-height: 1.75;
+  color: #27272a;
+  outline: none;
+}
+
+.edit-box:focus {
+  border-color: #2f8c6b;
+  box-shadow: 0 0 0 3px rgba(47, 140, 107, 0.12);
+}
+
+.edit-text-button {
+  border-radius: 999px;
+  background: #f4f4f5;
+  padding: 5px 14px;
+  font-size: 13px;
+  color: #52525b;
+}
+
+.edit-text-button:hover:not(:disabled) {
+  background: #e9e9eb;
+}
+
+.edit-text-button.primary {
+  background: #2f8c6b;
+  color: #ffffff;
+}
+
+.edit-text-button.primary:hover:not(:disabled) {
+  background: #27785c;
+}
+
+.edit-text-button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.context-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+  border-radius: 8px;
+  background: #fbf7e8;
+  padding: 7px 12px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #9a7b2f;
+}
+
+.context-hint-full {
+  background: #fdf2f0;
+  color: #b4573f;
+}
+
+.context-hint-action {
+  border-radius: 6px;
+  padding: 3px 9px;
+  font-size: 12px;
+  color: #3f3f46;
+  background: rgba(255, 255, 255, 0.75);
+  transition: background-color 0.16s ease;
+}
+
+.context-hint-action:hover {
+  background: #ffffff;
 }
 
 .version-nav {

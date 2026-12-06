@@ -33,6 +33,9 @@ public class AiMessage {
     /** 助手消息指向它回答的那条用户消息；同一提问的多次回答共享这个值 */
     private Long replyToMessageId;
 
+    /** 编辑提问产生的版本指向原始提问；为空表示自己就是原提问 */
+    private Long questionGroupId;
+
     @TableField(fill = FieldFill.INSERT)
     private OffsetDateTime createdAt;
 }

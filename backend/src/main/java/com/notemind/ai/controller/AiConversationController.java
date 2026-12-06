@@ -5,8 +5,8 @@ import com.notemind.ai.dto.DeleteMessagesRequest;
 import com.notemind.ai.dto.UpdateConversationRequest;
 import com.notemind.ai.dto.UpdateFavoriteRequest;
 import com.notemind.ai.service.ConversationService;
+import com.notemind.ai.vo.ConversationMessagesVO;
 import com.notemind.ai.vo.ConversationVO;
-import com.notemind.ai.vo.MessageVO;
 import com.notemind.ai.vo.SearchGroupVO;
 import com.notemind.common.result.Result;
 import com.notemind.framework.security.SecurityUtils;
@@ -48,7 +48,7 @@ public class AiConversationController {
     }
 
     @GetMapping("/{id}/messages")
-    public Result<List<MessageVO>> messages(@PathVariable Long id) {
+    public Result<ConversationMessagesVO> messages(@PathVariable Long id) {
         return Result.success(conversationService.messages(SecurityUtils.currentUserId(), id));
     }
 

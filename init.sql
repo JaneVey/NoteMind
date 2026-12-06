@@ -337,6 +337,7 @@ CREATE TABLE ai_conversation (
     is_favorite   BOOLEAN      NOT NULL DEFAULT FALSE,
     message_count INTEGER      NOT NULL DEFAULT 0,
     token_usage   INTEGER      NOT NULL DEFAULT 0,
+    context_tokens INTEGER,
     created_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
     updated_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
@@ -345,6 +346,7 @@ COMMENT ON TABLE  ai_conversation            IS 'AI 会话';
 COMMENT ON COLUMN ai_conversation.origin     IS '创建入口：ASSISTANT / NOTE / KNOWLEDGE，列表按它分区';
 COMMENT ON COLUMN ai_conversation.notebook_id IS '默认思路范围（笔记侧边栏创建时记当前笔记本）；为空表示无默认范围';
 COMMENT ON COLUMN ai_conversation.provider_name IS '最近一次使用的供应商，用于恢复下拉选中项';
+COMMENT ON COLUMN ai_conversation.context_tokens IS '最后一次回答实际使用的上下文 token 数；删除消息后置空，由前端按剩余内容估算';
 
 CREATE INDEX idx_ai_conversation_user_id              ON ai_conversation (user_id);
 CREATE INDEX idx_ai_conversation_user_origin_updated  ON ai_conversation (user_id, origin, updated_at DESC);
@@ -362,6 +364,7 @@ CREATE TABLE ai_message (
     reasoning_content TEXT,
     metadata          JSONB,
     reply_to_message_id BIGINT,
+    question_group_id BIGINT,
     created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -369,11 +372,14 @@ COMMENT ON TABLE  ai_message                   IS 'AI 消息';
 COMMENT ON COLUMN ai_message.role              IS 'user / assistant / system';
 COMMENT ON COLUMN ai_message.reasoning_content IS '思考链；模型未输出思考时为空';
 COMMENT ON COLUMN ai_message.metadata          IS '本轮上下文快照与引用，字段结构见《04-数据库设计规范》5.2';
+COMMENT ON COLUMN ai_message.question_group_id IS '编辑提问时指向原始提问 id；为空表示自己就是原提问';
 
 CREATE INDEX idx_ai_message_user_id      ON ai_message (user_id);
 CREATE INDEX idx_ai_message_conversation ON ai_message (conversation_id, created_at);
 -- 同一条提问的多次回答共享 reply_to_message_id，用于「重新生成」的版本翻页
 CREATE INDEX idx_ai_message_reply_to     ON ai_message (reply_to_message_id);
+-- 同一条提问的多个版本共享 question_group_id，用于「编辑提问」的版本翻页
+CREATE INDEX idx_ai_message_question_group ON ai_message (question_group_id);
 -- 全文检索走 ILIKE，需要三元组 GIN 索引；数据量继续增长时改用 pg_jieba + tsvector
 CREATE INDEX idx_ai_message_content_trgm ON ai_message USING GIN (content gin_trgm_ops);
 

@@ -52,19 +52,22 @@
         </div>
 
         <template v-if="chatsExpanded">
-          <ConversationRow
-            v-for="item in filteredConversations"
-            :key="item.id"
-            :conversation="item"
-            :active="activeConversationId === item.id"
-            :draggable="true"
-            @select="emit('select', $event)"
-            @pin="emit('pin', $event)"
-            @menu="openConversationMenu"
-            @drag-start="draggedConversationId = $event"
-            @drop-on="dropConversation($event)"
-            @drag-end="draggedConversationId = null"
-          />
+          <div v-for="group in chatGroups" :key="group.key" class="chat-group">
+            <p class="group-label">{{ group.label }}</p>
+            <ConversationRow
+              v-for="item in group.items"
+              :key="item.id"
+              :conversation="item"
+              :active="activeConversationId === item.id"
+              :draggable="true"
+              @select="emit('select', $event)"
+              @pin="emit('pin', $event)"
+              @menu="openConversationMenu"
+              @drag-start="draggedConversationId = $event"
+              @drop-on="dropConversation($event)"
+              @drag-end="draggedConversationId = null"
+            />
+          </div>
           <p v-if="!filteredConversations.length" class="px-4 py-4 text-sm text-zinc-400">没有匹配的聊天</p>
         </template>
       </section>
@@ -171,6 +174,50 @@ const filteredConversations = computed(() => {
   return [...props.conversations]
 })
 
+interface ChatGroup {
+  key: string
+  label: string
+  items: Conversation[]
+}
+
+const DAY_MS = 24 * 3600_000
+
+/**
+ * 按最后操作时间分段。
+ *
+ * <p>边界取本地零点而不是「距今 168 小时」：昨天 23:00 与今天 01:00 应当分属两段。
+ * 置顶不刷新 `updatedAt`，所以点一下置顶不会把会话挪到「今天」。
+ */
+const chatGroups = computed<ChatGroup[]>(() => {
+  const now = new Date()
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+  const groups: ChatGroup[] = [
+    { key: 'today', label: '今天', items: [] },
+    { key: 'yesterday', label: '昨天', items: [] },
+    { key: 'week', label: '7 天内', items: [] },
+    { key: 'month', label: '30 天内', items: [] },
+    { key: 'older', label: '更早', items: [] },
+  ]
+
+  for (const item of filteredConversations.value) {
+    const time = new Date(item.updatedAt).getTime()
+    let index = 4
+    if (Number.isNaN(time)) {
+      index = 4
+    } else if (time >= startOfToday) {
+      index = 0
+    } else if (time >= startOfToday - DAY_MS) {
+      index = 1
+    } else if (time >= startOfToday - 7 * DAY_MS) {
+      index = 2
+    } else if (time >= startOfToday - 30 * DAY_MS) {
+      index = 3
+    }
+    groups[index].items.push(item)
+  }
+  return groups.filter((group) => group.items.length > 0)
+})
+
 const currentConversation = computed(() => props.conversations.find((item) => item.id === conversationMenuId.value)
   || props.pinnedConversations.find((item) => item.id === conversationMenuId.value)
   || null)
@@ -258,9 +305,13 @@ function renameConversation(title: string): void {
 
 function dropConversation(targetId: Id): void {
   const sourceId = draggedConversationId.value
-  if (!sourceId || sourceId === targetId) return
-  emit('reorder', { sourceId, targetId })
   draggedConversationId.value = null
+  if (!sourceId || sourceId === targetId) return
+  const groupOf = (id: Id): string | undefined =>
+    chatGroups.value.find((group) => group.items.some((item) => item.id === id))?.key
+  // 跨段拖拽改不了 updatedAt，落进去只会得到一个与时间矛盾的顺序
+  if (groupOf(sourceId) !== groupOf(targetId)) return
+  emit('reorder', { sourceId, targetId })
 }
 </script>
 
@@ -359,5 +410,17 @@ function dropConversation(targetId: Id): void {
 
 .section-heading-button:hover {
   color: #555555;
+}
+
+.chat-group + .chat-group {
+  margin-top: 12px;
+}
+
+.group-label {
+  padding: 6px 10px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #9c9c9c;
+  letter-spacing: 0.02em;
 }
 </style>

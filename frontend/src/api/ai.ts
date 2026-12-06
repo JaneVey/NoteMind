@@ -1,5 +1,10 @@
 import request from './request'
-import type { ChatMessage, Conversation, ConversationOrigin, SearchGroup } from '@/types/ai'
+import type {
+  Conversation,
+  ConversationMessages,
+  ConversationOrigin,
+  SearchGroup,
+} from '@/types/ai'
 import type { Id } from '@/types/common'
 
 export interface CreateConversationRequest {
@@ -16,7 +21,7 @@ export function createConversation(data: CreateConversationRequest): Promise<Con
   return request.post('/ai/conversations', data)
 }
 
-export function getMessages(conversationId: Id): Promise<ChatMessage[]> {
+export function getMessages(conversationId: Id): Promise<ConversationMessages> {
   return request.get(`/ai/conversations/${conversationId}/messages`)
 }
 

@@ -14,6 +14,7 @@ import com.notemind.ai.mapper.AiMessageMapper;
 import com.notemind.ai.model.ConversationOrigin;
 import com.notemind.ai.model.MessageSearchRow;
 import com.notemind.ai.service.ConversationService;
+import com.notemind.ai.vo.ConversationMessagesVO;
 import com.notemind.ai.vo.ConversationVO;
 import com.notemind.ai.vo.MessageVO;
 import com.notemind.ai.vo.SearchGroupVO;
@@ -126,14 +127,16 @@ public class ConversationServiceImpl implements ConversationService {
     }
 
     @Override
-    public List<MessageVO> messages(Long userId, Long conversationId) {
-        requireOwned(userId, conversationId);
+    public ConversationMessagesVO messages(Long userId, Long conversationId) {
+        AiConversation conversation = requireOwned(userId, conversationId);
         List<AiMessage> messages = messageMapper.selectList(
                 new LambdaQueryWrapper<AiMessage>()
                         .eq(AiMessage::getUserId, userId)
                         .eq(AiMessage::getConversationId, conversationId)
                         .orderByAsc(AiMessage::getId));
-        return messages.stream().map(this::toMessageVO).toList();
+        return new ConversationMessagesVO(
+                messages.stream().map(this::toMessageVO).toList(),
+                conversation.getContextTokens());
     }
 
     @Override
@@ -162,10 +165,15 @@ public class ConversationServiceImpl implements ConversationService {
             return true;
         }
 
+        // 计数与用量都按剩余消息重算，不能拿删除条数去减：
+        // 重新生成的回答从不计入 message_count，相减会把计数减到 0，而用户看到的那几轮其实还在
         conversationMapper.update(null, new LambdaUpdateWrapper<AiConversation>()
                 .eq(AiConversation::getId, conversationId)
                 .eq(AiConversation::getUserId, userId)
-                .setSql("message_count = GREATEST(message_count - {0}, 0)", deleted)
+                .set(AiConversation::getMessageCount, remaining == null ? 0 : remaining.intValue())
+                .set(AiConversation::getTokenUsage, messageMapper.sumTokenUsage(userId, conversationId))
+                // 已用量是删除前那一轮的快照，删掉旧消息后不再对得上，交给前端重新估算
+                .set(AiConversation::getContextTokens, null)
                 .set(AiConversation::getUpdatedAt, OffsetDateTime.now()));
         return false;
     }
@@ -273,6 +281,7 @@ public class ConversationServiceImpl implements ConversationService {
         vo.setReasoningContent(message.getReasoningContent());
         vo.setMetadata(parseMetadata(message.getMetadata()));
         vo.setReplyToMessageId(message.getReplyToMessageId());
+        vo.setQuestionGroupId(message.getQuestionGroupId());
         vo.setCreatedAt(message.getCreatedAt());
         return vo;
     }

@@ -5,6 +5,7 @@
         :value="modelValue"
         rows="2"
         :placeholder="placeholder"
+        :readonly="disabled"
         class="composer-input"
         @input="onInput"
         @keydown="onKeydown"
@@ -21,9 +22,9 @@
             <Paperclip class="h-[18px] w-[18px]" />
           </button>
           <button
-            :class="modelValue.trim() ? 'send-button send-button-active' : 'send-button'"
+            :class="canSend ? 'send-button send-button-active' : 'send-button'"
             title="发送"
-            :disabled="!modelValue.trim()"
+            :disabled="!canSend"
             @click="emit('send')"
           >
             <Send class="h-4 w-4" />
@@ -35,14 +36,18 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import { AtSign, ChevronDown, Globe2, Paperclip, Send } from 'lucide-vue-next'
 
 const props = withDefaults(defineProps<{
   modelValue?: string
   placeholder?: string
+  /** 上下文已满等场景：只能读不能发 */
+  disabled?: boolean
 }>(), {
   modelValue: '',
   placeholder: '',
+  disabled: false,
 })
 
 const emit = defineEmits<{
@@ -50,12 +55,15 @@ const emit = defineEmits<{
   send: []
 }>()
 
+const canSend = computed(() => !props.disabled && props.modelValue.trim().length > 0)
+
 function onInput(event: Event): void {
   emit('update:modelValue', (event.target as HTMLTextAreaElement).value)
 }
 
 /** Enter 发送，Shift+Enter 换行；输入法拼写期间的 Enter 是确认候选词 */
 function onKeydown(event: KeyboardEvent): void {
+  if (props.disabled) return
   if (event.key !== 'Enter' || event.shiftKey) return
   if (event.isComposing) return
   event.preventDefault()

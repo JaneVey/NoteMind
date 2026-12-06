@@ -204,6 +204,11 @@ app:
     #    设置页需按模型区分可调参数，否则用户调整后无任何效果（静默失效）。
     reasoning-effort: ${AI_REASONING_EFFORT:}
 
+    # 模型上下文窗口（token）。前端据此判断对话是否接近上限：80% 提示、95% 禁用发送。
+    # 后续 AI 接入管理做完后由 ai_config 按模型给出，这里只作为兜底。
+    # 验收时调小即可看到提示与锁定，例如 --app.ai.context-window=1200。
+    context-window: ${AI_CONTEXT_WINDOW:4000}
+
     # 必须与所选 Embedding 模型的输出维度一致。
     # 1024 匹配：硅基流动 BAAI/bge-m3（无限免费）、硅基流动 Qwen3-Embedding-0.6B、
     #            阿里云百炼 text-embedding-v3（默认 1024）。

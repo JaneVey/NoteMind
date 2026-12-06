@@ -37,6 +37,9 @@ public class AiConversation {
 
     private Integer tokenUsage;
 
+    /** 最后一次回答实际使用的上下文 token 数；删除消息后置空 */
+    private Integer contextTokens;
+
     @TableField(fill = FieldFill.INSERT)
     private OffsetDateTime createdAt;
 

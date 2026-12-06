@@ -64,6 +64,8 @@ export interface MessageMetadata {
     promptTokens?: number | null
     completionTokens?: number | null
   } | null
+  /** 本轮使用的模型上下文窗口 */
+  contextWindow?: number | null
   model?: string | null
   provider?: string | null
   /** 本轮回答耗时，毫秒 */
@@ -90,6 +92,12 @@ export interface ChatMessage {
   createdAt?: IsoDateTime
   /** 助手消息指向它回答的那条用户消息；同一提问的多次回答共享这个值 */
   replyToMessageId?: Id
+  /** 编辑提问产生的版本指向原始提问；为空表示自己就是原提问 */
+  questionGroupId?: Id | null
+  /** 仅前端使用：同一提问的多个版本里当前显示的是第几个（从 0 开始） */
+  questionVersionIndex?: number
+  /** 仅前端使用：同一提问共有几个版本 */
+  questionVersionTotal?: number
   /** 仅前端使用：同一提问的多个回答里当前显示的是第几个（从 0 开始） */
   versionIndex?: number
   /** 仅前端使用：同一提问共有几个回答 */
@@ -149,6 +157,17 @@ export interface SearchGroup {
   matches: SearchMatch[]
 }
 
+/**
+ * 一个会话的消息与上下文用量。
+ *
+ * <p>`contextTokens` 是最后一次回答实际发给模型的量；删除消息后为 null，
+ * 说明这个值已经对不上剩余内容，改用按字数估算。
+ */
+export interface ConversationMessages {
+  messages: ChatMessage[]
+  contextTokens: number | null
+}
+
 /** 发起流式对话的请求体 */
 export interface ChatRequest {
   content: string
@@ -159,4 +178,6 @@ export interface ChatRequest {
   notebookId?: Id
   /** 选中块内容，有值时优先于整篇笔记 */
   selection?: string
+  /** 编辑提问时传入被编辑的用户消息 id */
+  editMessageId?: Id
 }

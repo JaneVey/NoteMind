@@ -33,8 +33,11 @@ import tools.jackson.databind.ObjectMapper;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 对话服务（流式）。
@@ -65,6 +68,7 @@ public class ChatService {
     private final String thinkingParam;
     private final String defaultModel;
     private final String provider;
+    private final int contextWindow;
     private final ChatContextBuilder contextBuilder;
     private final AiConversationMapper conversationMapper;
     private final AiMessageMapper messageMapper;
@@ -75,6 +79,7 @@ public class ChatService {
                        @Value("${app.ai.thinking-param:none}") String thinkingParam,
                        @Value("${spring.ai.openai.chat.options.model:}") String defaultModel,
                        @Value("${spring.ai.model.chat:openai}") String provider,
+                       @Value("${app.ai.context-window:32768}") int contextWindow,
                        ChatContextBuilder contextBuilder,
                        AiConversationMapper conversationMapper,
                        AiMessageMapper messageMapper,
@@ -84,6 +89,7 @@ public class ChatService {
         this.thinkingParam = thinkingParam;
         this.defaultModel = defaultModel;
         this.provider = provider;
+        this.contextWindow = contextWindow;
         this.contextBuilder = contextBuilder;
         this.conversationMapper = conversationMapper;
         this.messageMapper = messageMapper;
@@ -137,10 +143,26 @@ public class ChatService {
                 : (existing == null ? null : existing.getNotebookId());
         ChatContext context = contextBuilder.build(userId, request.noteId(), notebookId, request.selection());
 
+        // 编辑提问时，新问题要回到原提问所在的位置：该位置之后的历史属于旧版本，不能再喂给模型
+        Long questionGroupId = null;
+        Long historyBeforeId = null;
+        if (request.editMessageId() != null) {
+            if (existing == null) {
+                throw new BusinessException(ErrorCode.AI_CONVERSATION_NOT_FOUND);
+            }
+            AiMessage original = requireUserMessage(userId, existing.getId(), request.editMessageId());
+            questionGroupId = original.getQuestionGroupId() != null
+                    ? original.getQuestionGroupId()
+                    : original.getId();
+            historyBeforeId = questionGroupId;
+        }
+
         // 历史必须在写入本条用户消息之前读取，否则模型会把同一句话看两遍
-        List<Message> history = existing == null ? List.of() : loadHistory(userId, existing.getId());
+        List<Message> history = existing == null
+                ? List.of()
+                : loadHistoryBefore(userId, existing.getId(), historyBeforeId);
         AiConversation conversation = existing == null ? createConversation(userId) : existing;
-        Long userMessageId = saveUserMessage(userId, conversation, request, context);
+        Long userMessageId = saveUserMessage(userId, conversation, request, context, questionGroupId);
 
         return runStream(userId, conversation, context, history, request.content(), userMessageId, true);
     }
@@ -212,10 +234,10 @@ public class ChatService {
                 .chatResponse()
                 // 用 concatMap 而非 flatMap：flatMap 不保证顺序，会导致文字乱序
                 .concatMap(response -> Flux.fromIterable(toChunks(response, state)))
-                .concatWith(Flux.just(ChatStreamChunk.done()))
-                // 放在 onErrorResume 之前：只有正常走完 done 才落库，出错时不保存半截回答
+                // 先落库再发 done：前端收到 done 会立刻重新拉消息列表，晚一步就拉到旧数据
                 .doOnComplete(() -> saveAssistantMessage(userId, conversation, context, state, startedAt,
                         replyToMessageId, countAsNewMessage))
+                .concatWith(Flux.just(ChatStreamChunk.done()))
                 .onErrorResume(e -> {
                     log.error("流式对话失败", e);
                     return Flux.just(ChatStreamChunk.error(
@@ -234,6 +256,18 @@ public class ChatService {
         return conversation;
     }
 
+    /** 被编辑的必须是当前会话里的一条提问，不能借 id 改到别人的消息 */
+    private AiMessage requireUserMessage(Long userId, Long conversationId, Long messageId) {
+        AiMessage message = messageMapper.selectOne(new LambdaQueryWrapper<AiMessage>()
+                .eq(AiMessage::getId, messageId)
+                .eq(AiMessage::getUserId, userId)
+                .eq(AiMessage::getConversationId, conversationId));
+        if (message == null || !"user".equals(message.getRole())) {
+            throw new BusinessException(ErrorCode.AI_MESSAGE_NOT_FOUND);
+        }
+        return message;
+    }
+
     private AiConversation createConversation(Long userId) {
         AiConversation conversation = new AiConversation();
         conversation.setUserId(userId);
@@ -244,10 +278,6 @@ public class ChatService {
         conversation.setTokenUsage(0);
         conversationMapper.insert(conversation);
         return conversation;
-    }
-
-    private List<Message> loadHistory(Long userId, Long conversationId) {
-        return loadHistoryBefore(userId, conversationId, null);
     }
 
     /** @param beforeId 只取该消息之前的记录；为 null 表示不限制 */
@@ -262,6 +292,7 @@ public class ChatService {
         }
         List<AiMessage> recent = messageMapper.selectList(query);
         Collections.reverse(recent);
+        recent = keepLatestQuestionVersions(recent);
 
         List<Message> history = new ArrayList<>(recent.size());
         for (AiMessage message : recent) {
@@ -275,16 +306,62 @@ public class ChatService {
         return history;
     }
 
+    /**
+     * 同一道提问的多个版本只保留最新一种问法。
+     *
+     * <p>编辑提问不会删掉旧版本，但模型不该同时看到同一问题的两种问法；
+     * 旧版本对应的回答也一并剔除，否则一条提问会以两个不同答案的形式进入上下文。
+     */
+    private List<AiMessage> keepLatestQuestionVersions(List<AiMessage> messages) {
+        Map<Long, Long> latestByGroup = new HashMap<>();
+        for (AiMessage message : messages) {
+            if ("user".equals(message.getRole())) {
+                latestByGroup.put(questionGroupKey(message), message.getId());
+            }
+        }
+
+        Set<Long> dropped = new HashSet<>();
+        for (AiMessage message : messages) {
+            if ("user".equals(message.getRole())
+                    && !message.getId().equals(latestByGroup.get(questionGroupKey(message)))) {
+                dropped.add(message.getId());
+            }
+        }
+        if (dropped.isEmpty()) {
+            return messages;
+        }
+
+        List<AiMessage> kept = new ArrayList<>(messages.size());
+        for (AiMessage message : messages) {
+            if ("user".equals(message.getRole()) && dropped.contains(message.getId())) {
+                continue;
+            }
+            if ("assistant".equals(message.getRole())
+                    && message.getReplyToMessageId() != null
+                    && dropped.contains(message.getReplyToMessageId())) {
+                continue;
+            }
+            kept.add(message);
+        }
+        return kept;
+    }
+
+    private Long questionGroupKey(AiMessage message) {
+        return message.getQuestionGroupId() != null ? message.getQuestionGroupId() : message.getId();
+    }
+
     /** @return 新写入的用户消息 id，后续回答用它作为版本分组键 */
-    private Long saveUserMessage(Long userId, AiConversation conversation, ChatRequest request, ChatContext context) {
+    private Long saveUserMessage(Long userId, AiConversation conversation, ChatRequest request,
+                                 ChatContext context, Long questionGroupId) {
         AiMessage message = new AiMessage();
         message.setUserId(userId);
         message.setConversationId(conversation.getId());
         message.setRole("user");
         message.setContent(request.content());
+        message.setQuestionGroupId(questionGroupId);
         message.setMetadata(toJson(new MessageMetadata(
                 context.notebookId(), context.noteId(), context.selectionLength(),
-                null, null, null, null, null)));
+                null, null, null, null, null, null)));
         messageMapper.insert(message);
 
         LambdaUpdateWrapper<AiConversation> wrapper = new LambdaUpdateWrapper<AiConversation>()
@@ -315,6 +392,7 @@ public class ChatService {
                     state.hasUsage()
                             ? new MessageMetadata.UsageTokens(state.promptTokens, state.completionTokens)
                             : null,
+                    contextWindow,
                     state.model != null ? state.model : defaultModel,
                     provider,
                     System.currentTimeMillis() - startedAt);
@@ -339,6 +417,10 @@ public class ChatService {
             int tokens = state.totalTokens();
             if (tokens > 0) {
                 wrapper.setSql("token_usage = token_usage + {0}", tokens);
+            }
+            // 真实上下文用量：前端据此判断还能撑几轮，删除消息时会被置空
+            if (state.promptTokens != null) {
+                wrapper.set(AiConversation::getContextTokens, state.promptTokens);
             }
             if (StringUtils.hasText(metadata.model())) {
                 wrapper.set(AiConversation::getModel, metadata.model());

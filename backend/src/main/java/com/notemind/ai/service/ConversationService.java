@@ -2,8 +2,8 @@ package com.notemind.ai.service;
 
 import com.notemind.ai.dto.CreateConversationRequest;
 import com.notemind.ai.dto.UpdateConversationRequest;
+import com.notemind.ai.vo.ConversationMessagesVO;
 import com.notemind.ai.vo.ConversationVO;
-import com.notemind.ai.vo.MessageVO;
 import com.notemind.ai.vo.SearchGroupVO;
 
 import java.util.List;
@@ -22,7 +22,7 @@ public interface ConversationService {
     /** 硬删会话；其消息由本方法显式删除（不使用数据库级联） */
     void delete(Long userId, Long id);
 
-    List<MessageVO> messages(Long userId, Long conversationId);
+    ConversationMessagesVO messages(Long userId, Long conversationId);
 
     /**
      * 批量删除消息，并同步会话的消息计数。

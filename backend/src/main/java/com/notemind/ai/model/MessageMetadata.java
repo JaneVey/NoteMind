@@ -23,6 +23,9 @@ public record MessageMetadata(
 
         UsageTokens usage,
 
+        /** 本轮使用的模型上下文窗口；前端据此判断当前对话还能撑几轮 */
+        Integer contextWindow,
+
         String model,
 
         String provider,

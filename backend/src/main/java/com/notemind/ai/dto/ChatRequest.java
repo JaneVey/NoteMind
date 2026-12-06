@@ -27,6 +27,9 @@ public record ChatRequest(
 
         /** 选中块内容，有值时优先于整篇笔记 */
         @Size(max = 20000, message = "选中内容不能超过 20000 字")
-        String selection
+        String selection,
+
+        /** 编辑提问时传入被编辑的用户消息 id；新提问作为它的下一个版本保存 */
+        Long editMessageId
 ) {
 }

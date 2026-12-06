@@ -24,5 +24,8 @@ public class MessageVO {
     /** 回答所属的提问；同一提问的多次回答用它分组 */
     private Long replyToMessageId;
 
+    /** 提问版本所属的原始提问；为空表示自己就是原提问 */
+    private Long questionGroupId;
+
     private OffsetDateTime createdAt;
 }
