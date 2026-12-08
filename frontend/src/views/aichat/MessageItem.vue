@@ -427,7 +427,9 @@ onBeforeUnmount(() => {
 .chat-markdown :deep(p:last-child) { margin-bottom: 0; }
 .chat-markdown :deep(h1), .chat-markdown :deep(h2), .chat-markdown :deep(h3) { margin: 18px 0 8px; font-size: 1.08em; font-weight: 700; color: #27272a; }
 .chat-markdown :deep(ul), .chat-markdown :deep(ol) { margin: 0 0 10px; padding-left: 22px; }
-.chat-markdown :deep(li) { margin: 2px 0; }
+.chat-markdown :deep(ul) { list-style: disc outside; }
+.chat-markdown :deep(ol) { list-style: decimal outside; }
+.chat-markdown :deep(li) { display: list-item; margin: 2px 0; }
 .chat-markdown :deep(code) { border-radius: 4px; background: #f2f2f1; padding: 1px 4px; font-family: Consolas, "Cascadia Code", monospace; font-size: 0.9em; }
 .chat-markdown :deep(pre) { overflow-x: auto; margin: 0 0 12px; border-radius: 8px; background: #f6f6f5; padding: 12px 14px; }
 .chat-markdown :deep(pre code) { background: transparent; padding: 0; font-size: 13px; line-height: 1.6; }

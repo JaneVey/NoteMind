@@ -40,11 +40,13 @@ export interface NotebookNote {
   createdAt: number
 }
 
-/** 笔记本页的文件夹（mock 数据只有 id 与 name） */
+/** 笔记本页的文件夹；时间用于和笔记共用同一套排序 */
 export interface NotebookFolder {
   id: Id
   name: string
   parentId: Id | null
+  updatedAt: number
+  createdAt: number
 }
 
 /** 递归目录树的节点：文件夹 + 子文件夹 + 直属笔记（已排序） */
@@ -88,4 +90,16 @@ export interface LinkCandidate {
   title: string
   path: string
   duplicate: boolean
+}
+
+/** 编辑器当前光标处的格式状态，用于点亮工具栏 */
+export interface EditorFormatState {
+  /** 行内命令是否生效：bold / italic / underline / strikeThrough / 列表 / 对齐 */
+  commands: Record<string, boolean>
+  /** 当前块级格式：h1 / h2 / h3 / p / div / blockquote / pre */
+  block: string
+  /** 当前文字颜色，形如 rgb(63, 63, 70) */
+  color: string
+  /** 当前背景高亮，形如 rgb(255, 240, 174)；没有高亮时为 transparent */
+  highlight: string
 }

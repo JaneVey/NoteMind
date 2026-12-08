@@ -1,4 +1,5 @@
 import DOMPurify from 'dompurify'
+import hljs from 'highlight.js/lib/common'
 
 /**
  * 全站唯一的 Markdown → HTML 出口。
@@ -20,13 +21,17 @@ import DOMPurify from 'dompurify'
  * span 上的 contenteditable 是富文本编辑器的双链 chip 需要的，剥掉它 chip 就散架了。
  */
 const ALLOWED_TAGS = [
-  'h1', 'h2', 'h3', 'p', 'br',
+  'h1', 'h2', 'h3', 'p', 'br', 'hr',
   'strong', 'em', 's', 'code', 'pre',
   'span', 'blockquote', 'ul', 'ol', 'li',
-  'mark', 'a',
+  'mark', 'a', 'img',
+  'table', 'thead', 'tbody', 'tr', 'th', 'td',
 ]
 
-const ALLOWED_ATTR = ['class', 'contenteditable', 'href', 'target', 'rel', 'data-target', 'title']
+const ALLOWED_ATTR = [
+  'class', 'contenteditable', 'href', 'target', 'rel', 'data-target', 'data-checked', 'title',
+  'src', 'alt',
+]
 
 /** 清洗一段 HTML。全站所有 v-html 的输入都应经过它 */
 export function sanitizeHtml(html: string): string {
@@ -47,10 +52,18 @@ function wikilinkHtml(target: string): string {
   return `<span class="wikilink-chip" data-target="${safeTarget}" title="${safeTarget}" contenteditable="false">${display}</span>`
 }
 
-/** 行内标记：双链、粗体、删除线、行内码、斜体 */
+/** 属性值只需要防住双引号：其余字符在进入这里之前已经过 escapeHtml */
+function attrValue(value: string): string {
+  return value.replace(/"/g, '&quot;')
+}
+
+/** 行内标记：双链、图片、链接、粗体、删除线、行内码、斜体 */
 function buildInline(value: string): string {
   return escapeHtml(value)
     .replace(/\[\[(.*?)\]\]/g, (_match, target: string) => wikilinkHtml(target))
+    // 图片要排在链接前面，否则 ![alt](url) 会先被链接规则吃掉，留下一个多余的感叹号
+    .replace(/!\[(.*?)\]\((.*?)\)/g, (_match, alt: string, url: string) => `<img src="${attrValue(url)}" alt="${attrValue(alt)}">`)
+    .replace(/\[(.*?)\]\((.*?)\)/g, (_match, text: string, url: string) => `<a href="${attrValue(url)}" target="_blank" rel="noopener">${text}</a>`)
     .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
     .replace(/~~(.*?)~~/g, '<s>$1</s>')
     .replace(/`(.*?)`/g, '<code>$1</code>')
@@ -61,7 +74,104 @@ export function renderInlineMarkdown(value: string): string {
   return sanitizeHtml(buildInline(value))
 }
 
-/** 富文本编辑器用：标题 / 无序列表 / 有序列表 / 引用 / 段落 */
+/**
+ * 待办复选框。
+ *
+ * <p>用字符而不是 `<input type="checkbox">`：input 在 contenteditable 里是原子元素，
+ * 拖动框选会断在它那里，连同一行的文字都选不中。
+ */
+export function taskBoxHtml(checked: boolean): string {
+  return `<span class="task-box" data-checked="${checked}">${checked ? '☑' : '☐'}</span>`
+}
+
+/**
+ * 连续的 `| a | b |` 行渲染成表格。
+ *
+ * <p>第二行必须是分隔行（`| --- | --- |`），否则当普通段落处理 ——
+ * 不这么判的话，正文里随便打一行带竖线的字就会被当成表格。
+ */
+function renderTable(rows: string[], format: (cell: string) => string): string | null {
+  if (rows.length < 2) return null
+  const split = (line: string): string[] =>
+    line.replace(/^\||\|$/g, '').split('|').map((cell) => cell.trim())
+  if (!split(rows[1]).every((cell) => /^:?-{2,}:?$/.test(cell))) return null
+
+  const header = split(rows[0]).map((cell) => `<th>${format(cell) || '&nbsp;'}</th>`).join('')
+  const body = rows.slice(2)
+    .map((row) => `<tr>${split(row).map((cell) => `<td>${format(cell) || '&nbsp;'}</td>`).join('')}</tr>`)
+    .join('')
+  return `<table><thead><tr>${header}</tr></thead><tbody>${body}</tbody></table>`
+}
+
+/** 围栏里写的是文件后缀，高亮库要的是语言 id，这里做一次归一 */
+const LANGUAGE_ALIASES: Record<string, string> = {
+  js: 'javascript',
+  ts: 'typescript',
+  py: 'python',
+  rs: 'rust',
+  cs: 'csharp',
+  sh: 'bash',
+  shell: 'bash',
+  zsh: 'bash',
+  yml: 'yaml',
+  md: 'markdown',
+  htm: 'html',
+  cxx: 'cpp',
+  golang: 'go',
+}
+
+/** 展示给人看的语言名 */
+const LANGUAGE_LABELS: Record<string, string> = {
+  javascript: 'JavaScript',
+  typescript: 'TypeScript',
+  python: 'Python',
+  rust: 'Rust',
+  csharp: 'C#',
+  bash: 'Shell',
+  yaml: 'YAML',
+  markdown: 'Markdown',
+  html: 'HTML',
+  css: 'CSS',
+  json: 'JSON',
+  sql: 'SQL',
+  java: 'Java',
+  go: 'Go',
+  cpp: 'C++',
+  c: 'C',
+  xml: 'XML',
+  kotlin: 'Kotlin',
+  php: 'PHP',
+  ruby: 'Ruby',
+  swift: 'Swift',
+}
+
+export function normalizeLanguage(raw: string | null | undefined): string {
+  const key = (raw ?? '').trim().toLowerCase()
+  return LANGUAGE_ALIASES[key] ?? key
+}
+
+/** 围栏后面写 `cpp`，显示成 `C++`；不认识的按大写原样显示 */
+export function languageLabel(raw: string | null | undefined): string {
+  const key = normalizeLanguage(raw)
+  return LANGUAGE_LABELS[key] ?? (raw ?? '').trim().toUpperCase()
+}
+
+/** 用 highlight.js 给容器里的代码块上色。只改显示，不影响 textContent 的往返 */
+export function highlightCode(root: HTMLElement | null): void {
+  if (!root) return
+  // 正在编辑的代码块显示的是原始围栏文本，不能被高亮重写
+  root.querySelectorAll<HTMLElement>('pre:not([data-editing="true"]) code').forEach((block) => {
+    // 语言优先取 pre 上的 data-language：编辑时 code 的 class 容易被打散
+    const raw = block.parentElement?.dataset.language
+      || block.className.match(/language-([\w+#-]+)/)?.[1]
+    const language = normalizeLanguage(raw)
+    if (!language || !hljs.getLanguage(language)) return
+    block.innerHTML = hljs.highlight(block.textContent ?? '', { language }).value
+    block.classList.add('hljs')
+  })
+}
+
+/** 富文本编辑器用：标题 / 待办 / 无序列表 / 有序列表 / 引用 / 表格 / 段落 */
 export function renderRichHtml(value: string): string {
   const lines = value.split('\n')
   const blocks: string[] = []
@@ -73,6 +183,21 @@ export function renderRichHtml(value: string): string {
       index += 1
       continue
     }
+    const fence = line.match(/^```(\w*)\s*$/)
+    if (fence) {
+      const code: string[] = []
+      index += 1
+      while (index < lines.length && !/^```\s*$/.test(lines[index])) {
+        code.push(lines[index])
+        index += 1
+      }
+      index += 1
+      const language = fence[1]
+      const classAttr = language ? ` class="language-${escapeHtml(language)}"` : ''
+      const dataAttr = language ? ` data-language="${escapeHtml(language)}"` : ''
+      blocks.push(`<pre${dataAttr}><code${classAttr}>${escapeHtml(code.join('\n'))}</code></pre>`)
+      continue
+    }
     const heading = line.match(/^(#{1,3})\s+(.*)$/)
     if (heading) {
       const level = heading[1].length
@@ -80,7 +205,35 @@ export function renderRichHtml(value: string): string {
       index += 1
       continue
     }
+    if (/^\|.*\|$/.test(line)) {
+      const rows: string[] = []
+      while (index < lines.length && /^\|.*\|$/.test(lines[index].trim())) {
+        rows.push(lines[index].trim())
+        index += 1
+      }
+      const table = renderTable(rows, buildInline)
+      if (table) blocks.push(table)
+      else rows.forEach((row) => blocks.push(`<p>${buildInline(row)}</p>`))
+      continue
+    }
+    if (/^(-\s*){3,}$/.test(line.trim()) || /^(\*\s*){3,}$/.test(line.trim())) {
+      blocks.push('<hr>')
+      index += 1
+      continue
+    }
     if (line.startsWith('- ')) {
+      // 待办要排在普通无序列表前面：- [ ] 也满足 `- ` 的前缀
+      if (/^- \[[ xX]\]/.test(line)) {
+        const items: string[] = []
+        while (index < lines.length && /^- \[[ xX]\]/.test(lines[index])) {
+          const match = lines[index].match(/^- \[([ xX])\]\s?(.*)$/)
+          if (!match) break
+          items.push(`<li class="task">${taskBoxHtml(match[1].toLowerCase() === 'x')} ${buildInline(match[2])}</li>`)
+          index += 1
+        }
+        blocks.push(`<ul class="task-list">${items.join('')}</ul>`)
+        continue
+      }
       const items: string[] = []
       while (index < lines.length && lines[index].startsWith('- ')) {
         items.push(`<li>${buildInline(lines[index].slice(2))}</li>`)
@@ -99,8 +252,13 @@ export function renderRichHtml(value: string): string {
       continue
     }
     if (line.startsWith('> ')) {
-      blocks.push(`<blockquote>${buildInline(line.slice(2))}</blockquote>`)
-      index += 1
+      // 连续多行引用合成一个 blockquote，否则每行各有一段竖线、上下断开
+      const parts: string[] = []
+      while (index < lines.length && lines[index].startsWith('> ')) {
+        parts.push(buildInline(lines[index].slice(2)))
+        index += 1
+      }
+      blocks.push(`<blockquote>${parts.join('<br>')}</blockquote>`)
       continue
     }
     blocks.push(`<p>${buildInline(line)}</p>`)
@@ -139,6 +297,9 @@ function renderTextBlock(value: string): string {
   let paragraph: string[] = []
   let bullets: string[] | null = null
   let numbers: string[] | null = null
+  let tasks: { checked: boolean; text: string }[] | null = null
+  let tableRows: string[] | null = null
+  let quotes: string[] | null = null
 
   const flushParagraph = (): void => {
     if (paragraph.length) {
@@ -158,13 +319,56 @@ function renderTextBlock(value: string): string {
       numbers = null
     }
   }
+  const flushTasks = (): void => {
+    if (tasks) {
+      html.push(`<ul class="task-list">${tasks
+        .map((task) => `<li class="task">${taskBoxHtml(task.checked)} ${inline(task.text)}</li>`)
+        .join('')}</ul>`)
+      tasks = null
+    }
+  }
+  const flushTable = (): void => {
+    if (!tableRows) return
+    const rows = tableRows
+    tableRows = null
+    const table = renderTable(rows, inline)
+    if (table) html.push(table)
+    else rows.forEach((row) => html.push(`<p>${inline(row)}</p>`))
+  }
+  const flushQuotes = (): void => {
+    if (!quotes) return
+    html.push(`<blockquote>${quotes.map(inline).join('<br>')}</blockquote>`)
+    quotes = null
+  }
 
   for (const rawLine of lines) {
     const line = rawLine.trim()
+    if (line && /^\|.*\|$/.test(line)) {
+      flushParagraph()
+      flushBullets()
+      flushNumbers()
+      flushTasks()
+      ;(tableRows ??= []).push(line)
+      continue
+    }
+    flushTable()
+    flushQuotes()
+
     if (!line) {
       flushParagraph()
       flushBullets()
       flushNumbers()
+      flushTasks()
+      continue
+    }
+
+    // 待办要排在普通无序列表前面：- [ ] 也满足 `[-*] ` 的前缀
+    const task = line.match(/^[-*] \[([ xX])\] (.*)$/)
+    if (task) {
+      flushParagraph()
+      flushBullets()
+      flushNumbers()
+      ;(tasks ??= []).push({ checked: task[1].toLowerCase() === 'x', text: task[2] })
       continue
     }
 
@@ -172,6 +376,7 @@ function renderTextBlock(value: string): string {
     if (bullet) {
       flushParagraph()
       flushNumbers()
+      flushTasks()
       ;(bullets ??= []).push(bullet[1])
       continue
     }
@@ -180,6 +385,7 @@ function renderTextBlock(value: string): string {
     if (numbered) {
       flushParagraph()
       flushBullets()
+      flushTasks()
       ;(numbers ??= []).push(numbered[1])
       continue
     }
@@ -189,6 +395,7 @@ function renderTextBlock(value: string): string {
       flushParagraph()
       flushBullets()
       flushNumbers()
+      flushTasks()
       const level = heading[1].length
       html.push(`<h${level}>${inline(heading[2])}</h${level}>`)
       continue
@@ -199,18 +406,32 @@ function renderTextBlock(value: string): string {
       flushParagraph()
       flushBullets()
       flushNumbers()
-      html.push(`<blockquote>${inline(line.slice(5))}</blockquote>`)
+      flushTasks()
+      ;(quotes ??= []).push(line.slice(5))
+      continue
+    }
+
+    if (/^(-\s*){3,}$/.test(line) || /^(\*\s*){3,}$/.test(line)) {
+      flushParagraph()
+      flushBullets()
+      flushNumbers()
+      flushTasks()
+      html.push('<hr>')
       continue
     }
 
     flushBullets()
     flushNumbers()
+    flushTasks()
     paragraph.push(line)
   }
 
   flushParagraph()
   flushBullets()
   flushNumbers()
+  flushTasks()
+  flushTable()
+  flushQuotes()
   return html.join('')
 }
 
@@ -218,6 +439,8 @@ function renderTextBlock(value: string): string {
 function inline(text: string): string {
   return text
     .replace(/\[\[(.*?)\]\]/g, (_match, target: string) => wikilinkHtml(target))
+    .replace(/!\[(.*?)\]\((.*?)\)/g, (_match, alt: string, url: string) => `<img src="${attrValue(url)}" alt="${attrValue(alt)}">`)
+    .replace(/\[(.*?)\]\((.*?)\)/g, (_match, text2: string, url: string) => `<a href="${attrValue(url)}" target="_blank" rel="noopener">${text2}</a>`)
     .replace(/`(.*?)`/g, '<code>$1</code>')
     .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
     .replace(/\*(.*?)\*/g, '<em>$1</em>')

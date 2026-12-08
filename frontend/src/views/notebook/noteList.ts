@@ -35,6 +35,18 @@ export function filterFolderNotes(notes: NotebookNote[], folderId: Id | null, op
   return notes.filter((note) => note.folderId === folderId).sort((left, right) => compareNotesBy(option, left, right))
 }
 
+/** 文件夹与笔记共用同一套排序方式，避免出现「笔记按时间排、文件夹按名称排」的割裂 */
+export function compareFoldersBy(option: SortOption, left: NotebookFolder, right: NotebookFolder): number {
+  switch (option) {
+    case 'titleAsc': return left.name.localeCompare(right.name, 'zh-CN')
+    case 'titleDesc': return right.name.localeCompare(left.name, 'zh-CN')
+    case 'updatedDesc': return right.updatedAt - left.updatedAt
+    case 'updatedAsc': return left.updatedAt - right.updatedAt
+    case 'createdDesc': return right.createdAt - left.createdAt
+    case 'createdAsc': return left.createdAt - right.createdAt
+  }
+}
+
 /** 文件夹 id → 名称；找不到时用兜底文案 */
 export function findFolderName(folders: NotebookFolder[], folderId: Id | null): string {
   return folders.find((folder) => folder.id === folderId)?.name || '我的笔记'

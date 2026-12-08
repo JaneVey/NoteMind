@@ -326,6 +326,8 @@ const navFolders = computed<NotebookFolder[]>(
     id: folder.id,
     name: folder.name,
     parentId: folder.parentId,
+    updatedAt: new Date(folder.updatedAt).getTime(),
+    createdAt: new Date(folder.createdAt).getTime(),
   })),
 )
 

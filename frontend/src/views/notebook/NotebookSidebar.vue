@@ -209,7 +209,7 @@ import type { Notebook } from '@/types/note'
 import NotebookGlyph from './NotebookGlyph.vue'
 import NotebookSearchPanel from './NotebookSearchPanel.vue'
 import NotebookTree from './NotebookTree.vue'
-import { compareNotesBy, filterFolderNotes, findFolderName, sortOptions } from './noteList'
+import { compareFoldersBy, compareNotesBy, filterFolderNotes, findFolderName, sortOptions } from './noteList'
 import type {
   FolderNode, ItemAction, NotebookFolder, NotebookNote, RecentGroupLabel, SideTab, SortOption,
 } from './types'
@@ -300,11 +300,13 @@ const treeNodes = computed<FolderNode[]>(() => {
     byParent.set(key, list)
   }
   const build = (parentId: Id | null): FolderNode[] =>
-    (byParent.get(parentId) ?? []).map((folder) => ({
-      folder,
-      children: build(folder.id),
-      notes: notesInFolder(folder.id),
-    }))
+    (byParent.get(parentId) ?? [])
+      .sort((left, right) => compareFoldersBy(sortOption.value, left, right))
+      .map((folder) => ({
+        folder,
+        children: build(folder.id),
+        notes: notesInFolder(folder.id),
+      }))
   return build(null)
 })
 const uncategorizedNotes = computed(() => notesInFolder(null))
