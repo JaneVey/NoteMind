@@ -57,6 +57,7 @@
         :link-candidates="linkCandidates"
         @commit-title="commitTitle"
         @title-invalid="toast.error($event)"
+        @open-note-link="openNoteByTitle"
         @change="touchActiveNote"
       />
     </div>
@@ -452,6 +453,37 @@ async function createNoteWithTitle(title: string): Promise<void> {
   activeNewTab.value = false
   newTabOpen.value = false
   const note = await noteStore.createNote(selectedFolderId.value ?? null, title)
+  if (!note) {
+    toast.error(noteStore.error ?? '创建笔记失败')
+    return
+  }
+  openTab(note.id)
+  activeNoteId.value = note.id
+  noteTitle.value = note.title
+  noteContent.value = note.contentMd
+  isSynced.value = true
+  saveError.value = null
+}
+
+/** 正文里点内部链接：按标题找笔记，找不到就在根目录建一个同名空笔记 */
+async function openNoteByTitle(raw: string): Promise<void> {
+  const title = raw.split('/').filter(Boolean).pop()?.trim() ?? ''
+  if (!title) return
+
+  const existing = noteStore.notes.find((note) => note.title === title)
+  if (existing) {
+    await selectNote(existing.id)
+    return
+  }
+  if (noteStore.currentNotebookId === null) {
+    toast.error('还没有笔记本，请先新建一个')
+    return
+  }
+
+  await flushSave()
+  activeNewTab.value = false
+  newTabOpen.value = false
+  const note = await noteStore.createNote(null, title)
   if (!note) {
     toast.error(noteStore.error ?? '创建笔记失败')
     return

@@ -4,24 +4,25 @@
       <section class="link-dialog" role="dialog" aria-modal="true" aria-labelledby="link-dialog-title">
         <header class="link-dialog-header">
           <Link class="h-4 w-4" />
-          <h2 id="link-dialog-title">{{ title }}</h2>
+          <h2 id="link-dialog-title">插入链接</h2>
         </header>
 
         <label class="link-dialog-row">
-          <span class="link-dialog-label">文本</span>
-          <input v-model="text" class="link-dialog-input" placeholder="请输入文本" @keydown.enter="confirm" />
+          <span class="link-dialog-label">文字</span>
+          <input v-model="text" class="link-dialog-input" placeholder="请输入文字" @keydown.enter="confirm" />
         </label>
 
         <label class="link-dialog-row">
-          <span class="link-dialog-label">链接</span>
+          <span class="link-dialog-label">目标</span>
           <input
-            v-model="link"
+            v-model="target"
             class="link-dialog-input"
-            :readonly="!linkEditable"
-            :placeholder="linkEditable ? '请输入或粘贴链接' : ''"
+            placeholder="笔记名，或 http(s):// 开头的网址"
             @keydown.enter="confirm"
           />
         </label>
+
+        <p class="link-dialog-hint">填笔记名会跳到对应笔记，不存在时自动新建；填网址则在浏览器中打开。</p>
 
         <footer class="link-dialog-footer">
           <button class="link-dialog-confirm" :disabled="!canConfirm" @click="confirm">确认</button>
@@ -35,39 +36,27 @@
 import { computed, ref } from 'vue'
 import { Link } from 'lucide-vue-next'
 
-/**
- * 插入 / 修改链接的小弹窗。
- *
- * <p>插入笔记引用时也复用它：那时链接已经定死，用 `link-editable=false` 隐藏编辑能力。
- */
 const props = withDefaults(defineProps<{
-  title?: string
   text?: string
-  link?: string
-  linkEditable?: boolean
+  target?: string
 }>(), {
-  title: '插入链接',
   text: '',
-  link: '',
-  linkEditable: true,
+  target: '',
 })
 
 const emit = defineEmits<{
   close: []
-  confirm: [text: string, link: string]
+  confirm: [text: string, target: string]
 }>()
 
 const text = ref(props.text)
-const link = ref(props.link)
+const target = ref(props.target)
 
-const canConfirm = computed(() => {
-  if (!text.value.trim()) return false
-  return props.linkEditable ? Boolean(link.value.trim()) : true
-})
+const canConfirm = computed(() => Boolean(text.value.trim() && target.value.trim()))
 
 function confirm(): void {
   if (!canConfirm.value) return
-  emit('confirm', text.value.trim(), link.value.trim())
+  emit('confirm', text.value.trim(), target.value.trim())
 }
 </script>
 
@@ -135,14 +124,17 @@ function confirm(): void {
   box-shadow: 0 0 0 2px rgba(47, 140, 107, 0.25);
 }
 
-.link-dialog-input:read-only {
-  color: #71717a;
+.link-dialog-hint {
+  margin: 4px 0 0;
+  color: #a1a1aa;
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 .link-dialog-footer {
   display: flex;
   justify-content: flex-end;
-  margin-top: 18px;
+  margin-top: 14px;
 }
 
 .link-dialog-confirm {

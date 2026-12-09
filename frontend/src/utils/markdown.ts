@@ -29,7 +29,7 @@ const ALLOWED_TAGS = [
 ]
 
 const ALLOWED_ATTR = [
-  'class', 'contenteditable', 'href', 'target', 'rel', 'data-target', 'data-checked', 'title',
+  'class', 'contenteditable', 'href', 'target', 'rel', 'data-target', 'data-checked', 'data-note-target', 'title',
   'src', 'alt',
 ]
 
@@ -52,6 +52,24 @@ function wikilinkHtml(target: string): string {
   return `<span class="wikilink-chip" data-target="${safeTarget}" title="${safeTarget}" contenteditable="false">${display}</span>`
 }
 
+function isExternalUrl(value: string): boolean {
+  return /^https?:\/\//i.test(value.trim())
+}
+
+/**
+ * `[文字](目标)` 的目标分两种：http/https 是外部网址，其余当成笔记名。
+ *
+ * <p>内部链接带 `data-note-target`，编辑器里点击它去打开/新建对应笔记；
+ * 外部链接由浏览器直接打开，右侧挂一个外链图标。
+ */
+function linkHtml(text: string, target: string): string {
+  const safe = attrValue(target)
+  if (isExternalUrl(target)) {
+    return `<a href="${safe}" target="_blank" rel="noopener" class="external-link" contenteditable="false">${text}</a>`
+  }
+  return `<a class="note-link" data-note-target="${safe}" contenteditable="false">${text}</a>`
+}
+
 /** 属性值只需要防住双引号：其余字符在进入这里之前已经过 escapeHtml */
 function attrValue(value: string): string {
   return value.replace(/"/g, '&quot;')
@@ -63,7 +81,7 @@ function buildInline(value: string): string {
     .replace(/\[\[(.*?)\]\]/g, (_match, target: string) => wikilinkHtml(target))
     // 图片要排在链接前面，否则 ![alt](url) 会先被链接规则吃掉，留下一个多余的感叹号
     .replace(/!\[(.*?)\]\((.*?)\)/g, (_match, alt: string, url: string) => `<img src="${attrValue(url)}" alt="${attrValue(alt)}">`)
-    .replace(/\[(.*?)\]\((.*?)\)/g, (_match, text: string, url: string) => `<a href="${attrValue(url)}" target="_blank" rel="noopener">${text}</a>`)
+    .replace(/\[(.*?)\]\((.*?)\)/g, (_match, text: string, url: string) => linkHtml(text, url))
     .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
     .replace(/~~(.*?)~~/g, '<s>$1</s>')
     .replace(/`(.*?)`/g, '<code>$1</code>')
@@ -440,7 +458,7 @@ function inline(text: string): string {
   return text
     .replace(/\[\[(.*?)\]\]/g, (_match, target: string) => wikilinkHtml(target))
     .replace(/!\[(.*?)\]\((.*?)\)/g, (_match, alt: string, url: string) => `<img src="${attrValue(url)}" alt="${attrValue(alt)}">`)
-    .replace(/\[(.*?)\]\((.*?)\)/g, (_match, text2: string, url: string) => `<a href="${attrValue(url)}" target="_blank" rel="noopener">${text2}</a>`)
+    .replace(/\[(.*?)\]\((.*?)\)/g, (_match, text2: string, url: string) => linkHtml(text2, url))
     .replace(/`(.*?)`/g, '<code>$1</code>')
     .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
     .replace(/\*(.*?)\*/g, '<em>$1</em>')

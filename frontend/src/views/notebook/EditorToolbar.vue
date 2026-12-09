@@ -5,8 +5,20 @@
     下拉菜单用的是 click，不受影响。
   -->
   <div class="editor-toolbar" @mousedown.prevent>
-    <button class="format-button" title="撤销" @click="emit('run-command', 'undo')"><Undo2 class="h-4 w-4" /></button>
-    <button class="format-button" title="重做" @click="emit('run-command', 'redo')"><Redo2 class="h-4 w-4" /></button>
+    <button
+      class="format-button"
+      :class="formatState.commands.undo ? 'format-button-strong' : ''"
+      :disabled="!formatState.commands.undo"
+      title="撤销"
+      @click="emit('run-command', 'undo')"
+    ><Undo2 class="h-4 w-4" /></button>
+    <button
+      class="format-button"
+      :class="formatState.commands.redo ? 'format-button-strong' : ''"
+      :disabled="!formatState.commands.redo"
+      title="重做"
+      @click="emit('run-command', 'redo')"
+    ><Redo2 class="h-4 w-4" /></button>
     <button
       class="format-button"
       :class="formatPainterActive ? 'format-button-on' : ''"
@@ -31,14 +43,11 @@
             <Table2 class="h-4 w-4" />表格
             <span class="insert-menu-arrow">›</span>
           </button>
-          <button class="insert-menu-item" @mouseenter="closeTablePicker" @click="emit('insert-link'); close()"><Link class="h-4 w-4" />链接</button>
-          <button class="insert-menu-item" @mouseenter="closeTablePicker" @click="emit('insert-image'); close()"><ImagePlus class="h-4 w-4" />图片</button>
-          <div class="toolbar-menu-divider" />
           <button class="insert-menu-item" @mouseenter="closeTablePicker" @click="emit('format-block', 'pre'); close()"><Code2 class="h-4 w-4" />代码块</button>
           <button class="insert-menu-item" @mouseenter="closeTablePicker" @click="emit('insert-horizontal-rule'); close()"><Minus class="h-4 w-4" />分割线</button>
-          <button class="insert-menu-item" @mouseenter="closeTablePicker" @click="emit('format-block', 'blockquote'); close()"><Quote class="h-4 w-4" />引用</button>
           <div class="toolbar-menu-divider" />
-          <button class="insert-menu-item" @mouseenter="closeTablePicker" @click="emit('insert-wiki-link'); close()"><NotebookPen class="h-4 w-4" />笔记</button>
+          <button class="insert-menu-item" @mouseenter="closeTablePicker" @click="emit('insert-wiki-link'); close()"><Link2 class="h-4 w-4" />双向链接</button>
+          <button class="insert-menu-item" @mouseenter="closeTablePicker" @click="emit('insert-markdown-link'); close()"><Link class="h-4 w-4" />外部链接</button>
 
           <div v-if="tablePickerOpen" class="table-picker" @mouseenter="cancelTablePicker">
             <p class="table-picker-label">{{ hoverRows ? `${hoverRows} × ${hoverCols}` : '插入表格' }}</p>
@@ -133,8 +142,8 @@
 import { computed, ref } from 'vue'
 import {
   AlignCenter, AlignJustify, AlignLeft, AlignRight, ChevronDown, CirclePlus, Code2, Download, Eraser, Eye,
-  FileSearch, Highlighter, ImagePlus, IndentDecrease, IndentIncrease, Link, List, ListOrdered, ListTodo,
-  Minus, MoreHorizontal, NotebookPen, Paintbrush, PenLine, Quote, Redo2,
+  FileSearch, Highlighter, IndentDecrease, IndentIncrease, Link, Link2, List, ListOrdered, ListTodo,
+  Minus, MoreHorizontal, Paintbrush, PenLine, Redo2,
   Strikethrough, Table2, Undo2,
 } from 'lucide-vue-next'
 import type { EditorFormatState, ViewMode } from './types'
@@ -167,11 +176,10 @@ const emit = defineEmits<{
   'select-block': [tag: string]
   align: [command: string]
   'apply-color': [command: string, color: string]
-  'insert-link': []
-  'insert-image': []
   'insert-table': [payload: { rows: number; cols: number }]
   'export-markdown': []
   'insert-wiki-link': []
+  'insert-markdown-link': []
   'insert-todo': []
   'insert-horizontal-rule': []
   'toggle-find': []
@@ -278,6 +286,9 @@ function pickTable(close: () => void): void {
 .format-select { display: inline-flex; height: 28px; align-items: center; gap: 4px; border-radius: 5px; padding: 0 8px; font-size: 12px; color: #52525b; }
 .format-select:hover, .format-select-active, .format-button-active { background: #f0f0ee; color: #27272a; }
 .format-button-on { background: #e8f5ee; color: #247456; }
+.format-button-strong { color: #27272a; }
+.format-button:disabled { opacity: .35; cursor: default; }
+.format-button:disabled:hover { background: transparent; color: #71717a; }
 .toolbar-divider { height: 18px; width: 1px; margin: 0 5px; background: #e4e4e7; }
 .text-color-button { position: relative; font-family: Georgia, serif; font-size: 17px; }.text-color-button::after { position: absolute; right: 6px; bottom: 4px; left: 6px; height: 2px; background: var(--editor-color, #35a878); content: ''; }
 .highlight-button { position: relative; }.highlight-button::after { position: absolute; right: 7px; bottom: 4px; left: 7px; height: 3px; border-radius: 2px; background: var(--highlight-color, #e4e4e7); content: ''; }

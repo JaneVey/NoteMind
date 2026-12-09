@@ -11,11 +11,10 @@
       @select-block="formatRichBlock"
       @align="runRichCommand"
       @apply-color="applyRichColor"
-      @insert-link="insertRichLink"
-      @insert-image="insertImage"
       @insert-table="insertTable"
       @export-markdown="exportMarkdown"
       @insert-wiki-link="insertWikiLink"
+      @insert-markdown-link="insertMarkdownLink"
       @insert-todo="insertTodo"
       @insert-horizontal-rule="insertHorizontalRule"
       @toggle-find="showFindPanel = !showFindPanel"
@@ -24,16 +23,15 @@
 
     <FindPanel v-if="showFindPanel" @close="showFindPanel = false" />
 
-    <InsertLinkDialog
+    <LinkDialog
       v-if="linkDialog"
       :text="linkDialog.text"
-      :link="linkDialog.link"
+      :target="linkDialog.target"
       @close="linkDialog = null"
-      @confirm="confirmLink"
+      @confirm="confirmMarkdownLink"
     />
 
-    <template v-if="hoveredTable">
-      <button
+    <template v-if="hoveredTable">      <button
         v-if="showAddRow"
         class="table-add-btn"
         title="在下方新增行"
@@ -51,6 +49,35 @@
       >+</button>
     </template>
 
+    <button
+      v-if="rowHandle"
+      class="table-handle"
+      :class="tableDrag ? 'table-handle-dragging' : ''"
+      title="拖动整行"
+      :style="{ top: `${rowHandle.top}px`, left: `${rowHandle.left}px` }"
+      @mousedown.prevent="startTableDrag('row', rowHandle.tableIndex, rowHandle.index, $event)"
+    ><GripVertical class="h-3.5 w-3.5" /></button>
+
+    <button
+      v-if="colHandle"
+      class="table-handle"
+      :class="tableDrag ? 'table-handle-dragging' : ''"
+      title="拖动整列"
+      :style="{ top: `${colHandle.top}px`, left: `${colHandle.left}px` }"
+      @mousedown.prevent="startTableDrag('col', colHandle.tableIndex, colHandle.index, $event)"
+    ><GripHorizontal class="h-3.5 w-3.5" /></button>
+
+    <div
+      v-if="tableDrag?.line"
+      class="table-drag-line"
+      :style="{
+        top: `${tableDrag.line.top}px`,
+        left: `${tableDrag.line.left}px`,
+        width: `${tableDrag.line.width}px`,
+        height: `${tableDrag.line.height}px`,
+      }"
+    />
+
     <div
       v-if="cellToolbar"
       class="cell-toolbar"
@@ -62,7 +89,7 @@
 
     <button
       v-for="bar in codeBars"
-      v-show="bar.index === hoveredPreIndex"
+      v-show="!bar.editing"
       :key="bar.index"
       class="code-copy-btn"
       :class="bar.language ? 'code-copy-btn-label' : ''"
@@ -89,6 +116,7 @@
         />
         <div
           v-if="viewMode === 'writing'"
+          :key="noteId"
           ref="richEditorRef"
           class="rich-editor"
           contenteditable="true"
@@ -104,6 +132,7 @@
         />
         <textarea
           v-else-if="viewMode === 'source'"
+          :key="`source-${noteId}`"
           ref="sourceEditorRef"
           :value="content"
           class="source-editor"
@@ -134,14 +163,13 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Copy } from 'lucide-vue-next'
+import { Copy, GripHorizontal, GripVertical } from 'lucide-vue-next'
 import { useToast } from '@/composables/useToast'
-import { uploadImage } from '@/api/file'
 import type { Id } from '@/types/common'
 import { renderMarkdown, renderRichHtml, highlightCode, languageLabel, taskBoxHtml } from '@/utils/markdown'
 import EditorToolbar from './EditorToolbar.vue'
 import FindPanel from './FindPanel.vue'
-import InsertLinkDialog from './InsertLinkDialog.vue'
+import LinkDialog from './LinkDialog.vue'
 import type { EditorFormatState, LinkCandidate, ViewMode } from './types'
 
 /**
@@ -169,12 +197,14 @@ const emit = defineEmits<{
   'update:content': [content: string]
   'update:viewMode': [mode: ViewMode]
   change: []
+  /** 点击正文里的内部链接：交给页面容器决定打开还是新建 */
+  'open-note-link': [target: string]
 }>()
 
 const showFindPanel = ref(false)
 const toast = useToast()
-const linkDialog = ref<{ text: string; link: string } | null>(null)
-/** 打开弹窗前保存的选区；弹窗输入时会失焦，插回正文前要先恢复 */
+const linkDialog = ref<{ text: string; target: string } | null>(null)
+/** 打开弹窗前的选区；弹窗输入会失焦，插回正文前要先恢复 */
 let savedRange: Range | null = null
 const richEditorRef = ref<HTMLElement | null>(null)
 const sourceEditorRef = ref<HTMLTextAreaElement | null>(null)
@@ -244,6 +274,49 @@ function focusEditor(): void {
   else if (props.viewMode === 'source') sourceEditorRef.value?.focus()
 }
 
+/** 光标所在的块；光标落在编辑器本身时按子节点位置取 */
+function currentBlock(editor: HTMLElement): HTMLElement | null {
+  const selection = window.getSelection()
+  if (!selection || selection.rangeCount === 0) return null
+  const range = selection.getRangeAt(0)
+  let node: Node | null = range.startContainer
+  if (node === editor) {
+    const children = editor.children
+    node = children[Math.min(range.startOffset, children.length - 1)] ?? null
+  }
+  const element = node?.nodeType === Node.TEXT_NODE ? node.parentElement : (node as HTMLElement | null)
+  const block = element?.closest<HTMLElement>('p, li, h1, h2, h3, blockquote, pre, div') ?? null
+  return block && block !== editor ? block : null
+}
+
+/** 缩进 +40px / -40px。列表项交给浏览器（会变成嵌套列表），段落只做视觉缩进 */
+function indentBlocks(delta: number): void {
+  const editor = richEditorRef.value
+  if (!editor) return
+  const selection = window.getSelection()
+  const blocks = selection && !selection.isCollapsed ? selectedBlocks(editor) : []
+  if (!blocks.length) {
+    const current = currentBlock(editor)
+    if (current) blocks.push(current)
+  }
+  if (!blocks.length) return
+
+  if (blocks.every((block) => block.closest('li'))) {
+    document.execCommand(delta > 0 ? 'indent' : 'outdent')
+    syncRichEditor()
+    refreshFormatState()
+    return
+  }
+
+  for (const block of blocks) {
+    const current = Number.parseFloat(block.style.marginLeft || '0') || 0
+    const next = Math.max(0, Math.min(240, current + delta))
+    block.style.marginLeft = next > 0 ? `${next}px` : ''
+  }
+  syncRichEditor()
+  refreshFormatState()
+}
+
 function runRichCommand(command: string, value?: string): void {
   if (props.viewMode !== 'writing') {
     switchToWriting()
@@ -252,6 +325,12 @@ function runRichCommand(command: string, value?: string): void {
   }
   const editor = richEditorRef.value
   editor?.focus()
+
+  // 缩进自己实现：浏览器原生 indent 会把段落包成引用，文字跟着变成灰色
+  if (command === 'indent' || command === 'outdent') {
+    indentBlocks(command === 'indent' ? 40 : -40)
+    return
+  }
 
   // 待办与项目符号/数字符号互斥：点列表命令先把待办标记去掉，再切列表
   if ((command === 'insertUnorderedList' || command === 'insertOrderedList') && editor) {
@@ -275,10 +354,13 @@ function runRichCommand(command: string, value?: string): void {
 }
 
 function formatRichBlock(tag: string): void {
-  // 代码块也是块级内容，放进引用里会被序列化成引用文字
-  if (tag === 'pre' && props.viewMode === 'writing') {
+  // 代码块、引用也是块级内容：表格里不能插，引用里插会被序列化坏
+  if ((tag === 'pre' || tag === 'blockquote') && props.viewMode === 'writing') {
     const editor = richEditorRef.value
-    if (editor) ensureOutsideBlockquote(editor)
+    if (editor) {
+      if (blockInsertBlocked(editor)) return
+      ensureOutsideBlockquote(editor)
+    }
   }
   runRichCommand('formatBlock', tag)
 }
@@ -390,28 +472,37 @@ function insertHorizontalRule(): void {
   }
   const editor = richEditorRef.value
   if (!editor) return
+  if (blockInsertBlocked(editor)) return
   ensureOutsideBlockquote(editor)
   editor.focus()
   document.execCommand('insertHorizontalRule')
   syncRichEditor()
 }
 
-function insertRichLink(): void {
-  if (props.viewMode !== 'writing') {
-    switchToWriting()
-    nextTick(insertRichLink)
-    return
-  }
-  savedRange = window.getSelection()?.rangeCount ? window.getSelection()!.getRangeAt(0).cloneRange() : null
-  linkDialog.value = { text: window.getSelection()?.toString().trim() ?? '', link: '' }
+function escapeText(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 }
 
-/** 确认链接：先把打开弹窗前的选区放回去，否则会插到别处 */
-function confirmLink(text: string, link: string): void {
-  const dialog = linkDialog.value
+function escapeAttr(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
+}
+
+/** 插入 [文字](目标)：目标是网址就渲染成外链，否则当成笔记名 */
+function insertMarkdownLink(): void {
+  if (props.viewMode !== 'writing') {
+    switchToWriting()
+    nextTick(insertMarkdownLink)
+    return
+  }
+  const selection = window.getSelection()
+  savedRange = selection && selection.rangeCount > 0 ? selection.getRangeAt(0).cloneRange() : null
+  linkDialog.value = { text: selection?.toString().trim() ?? '', target: '' }
+}
+
+function confirmMarkdownLink(text: string, target: string): void {
   linkDialog.value = null
   const editor = richEditorRef.value
-  if (!editor || !dialog) return
+  if (!editor) return
   editor.focus()
   if (savedRange) {
     const selection = window.getSelection()
@@ -419,61 +510,19 @@ function confirmLink(text: string, link: string): void {
     selection?.addRange(savedRange)
     savedRange = null
   }
-  const html = `<a href="${escapeAttr(link)}" target="_blank" rel="noopener">${escapeText(text)}</a>`
+
+  const isExternal = /^https?:\/\//i.test(target)
+  const html = isExternal
+    ? `<a href="${escapeAttr(target)}" target="_blank" rel="noopener" class="external-link" contenteditable="false">${escapeText(text)}</a>`
+    : `<a class="note-link" data-note-target="${escapeAttr(target)}" contenteditable="false">${escapeText(text)}</a>`
   runRichCommand('insertHTML', html)
 }
 
-function escapeAttr(value: string): string {
-  return value.replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;')
-}
-
-function escapeText(value: string): string {
-  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-}
-
-function insertImage(): void {
-  if (props.viewMode !== 'writing') {
-    switchToWriting()
-    nextTick(insertImage)
-    return
-  }
-  const picker = document.createElement('input')
-  picker.type = 'file'
-  picker.accept = 'image/*'
-  picker.onchange = async () => {
-    const file = picker.files?.[0]
-    if (!file) return
-    if (!file.type.startsWith('image/')) {
-      toast.error('只能插入图片文件')
-      return
-    }
-    try {
-      const { url } = await uploadImage(file, 'note-image')
-      runRichCommand('insertImage', url)
-      // 图片插完后在它下面补一个空段落并移过去：否则光标停在图片上方，
-      // 滚动条不触发，下方内容被顶出可视区
-      const editor = richEditorRef.value
-      const container = elementAtSelection(editor ?? document.body)?.closest('p')
-        ?? elementAtSelection(editor ?? document.body)
-      if (editor && container && editor.contains(container)) {
-        const paragraph = document.createElement('p')
-        paragraph.innerHTML = '<br>'
-        container.after(paragraph)
-        placeCaretAtStart(paragraph)
-        revealInArticle(paragraph)
-        // 图片加载完才有真实高度，加载后再补一次，确保它在视野里
-        const image = container.querySelector('img')
-        if (image && !image.complete) {
-          image.addEventListener('load', () => revealInArticle(paragraph), { once: true })
-        }
-        syncRichEditor()
-      }
-    } catch (error) {
-      console.error('图片上传失败', error)
-      toast.error('图片上传失败，请重试')
-    }
-  }
-  picker.click()
+/** 表格是一个独立的结构，块级内容插进去会变成表格套表格，直接拦掉 */
+function blockInsertBlocked(editor: HTMLElement): boolean {
+  if (!elementAtSelection(editor)?.closest('table')) return false
+  toast.error('表格里不能插入表格、代码块这类块级内容')
+  return true
 }
 
 function insertTable(payload: { rows: number; cols: number }): void {
@@ -484,6 +533,7 @@ function insertTable(payload: { rows: number; cols: number }): void {
   }
   const editor = richEditorRef.value
   if (!editor) return
+  if (blockInsertBlocked(editor)) return
   ensureOutsideBlockquote(editor)
   editor.focus()
   const cols = Math.max(1, payload.cols)
@@ -532,6 +582,8 @@ function insertWikiLink(): void {
 
 function syncRichEditor(): void {
   if (!richEditorRef.value) return
+  // 每次都保证「表格/代码块结尾必有空段落」：用户删掉它之后不能再出现锁死的情况
+  ensureTrailingParagraph(richEditorRef.value)
   emit('update:content', richHtmlToMarkdown(richEditorRef.value.innerHTML))
   // 内容高度变了，代码块顶栏要跟着挪
   nextTick(refreshCodeBars)
@@ -643,6 +695,22 @@ function onRichKeydown(event: KeyboardEvent): void {
   // 代码块的闭合围栏已是最后一行：在它后面回车应当结束代码块，回到普通段落
   if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && !linkQuery.value) {
     const editor = richEditorRef.value
+
+    // 单独一行的 --- 或 *** 回车后变成分割线（Markdown 语法）
+    const block = editor ? elementAtSelection(editor)?.closest('p, div') : null
+    if (editor && block && block !== editor && !block.closest('li, blockquote, pre, table')
+        && /^(?:-{3,}|\*{3,})$/.test((block.textContent ?? '').trim())) {
+      event.preventDefault()
+      const rule = document.createElement('hr')
+      const paragraph = document.createElement('p')
+      paragraph.innerHTML = '<br>'
+      block.replaceWith(rule)
+      rule.after(paragraph)
+      placeCaretAtStart(paragraph)
+      syncRichEditor()
+      return
+    }
+
     const pre = editor ? elementAtSelection(editor)?.closest('pre') : null
     if (pre && pre.dataset.editing === 'true' && isCaretOnClosingFence(pre)) {
       event.preventDefault()
@@ -724,6 +792,10 @@ function onRichKeydown(event: KeyboardEvent): void {
 }
 
 function onRichInput(): void {
+  // 手打 [[标题]] 打完第二个 ] 就转成双链；标题存不存在都转，点击时再决定打开还是新建
+  if (richEditorRef.value && convertWikiLinkAtCaret()) {
+    closeLinkQuery()
+  }
   syncRichEditor()
   updateLinkQuery()
   // 正在编辑的代码块不改 DOM，其余代码块在别的段落里打字时重新上色
@@ -731,6 +803,49 @@ function onRichInput(): void {
   if (editor && !elementAtSelection(editor)?.closest('pre')) {
     highlightCode(editor)
   }
+}
+
+/** 光标刚好在 `[[标题]]` 后面时，把这截文字换成双链节点 */
+function convertWikiLinkAtCaret(): boolean {
+  const selection = window.getSelection()
+  if (!selection || selection.rangeCount === 0 || !selection.isCollapsed) return false
+  const node = selection.anchorNode
+  if (!node || node.nodeType !== Node.TEXT_NODE) return false
+
+  const textNode = node as Text
+  const value = textNode.nodeValue ?? ''
+  const offset = selection.anchorOffset
+  const match = value.slice(0, offset).match(/\[\[([^\]\n]+)\]\]$/)
+  if (!match) return false
+
+  const target = match[1].trim()
+  if (!target) return false
+
+  const start = offset - match[0].length
+  const beforeText = value.slice(0, start)
+  const afterText = value.slice(offset)
+
+  const chip = document.createElement('span')
+  chip.className = 'wikilink-chip'
+  chip.setAttribute('data-target', target)
+  chip.setAttribute('contenteditable', 'false')
+  chip.setAttribute('title', target)
+  chip.textContent = target.split('/').filter(Boolean).pop() ?? target
+
+  if (beforeText) {
+    textNode.nodeValue = beforeText
+    textNode.after(chip)
+  } else {
+    textNode.replaceWith(chip)
+  }
+  if (afterText) chip.after(document.createTextNode(afterText))
+
+  const range = document.createRange()
+  range.setStartAfter(chip)
+  range.collapse(true)
+  selection.removeAllRanges()
+  selection.addRange(range)
+  return true
 }
 
 /** 点复选框只改状态字符；正在框选时不切换，避免拖选结束时误触 */
@@ -742,6 +857,14 @@ function onRichClick(event: MouseEvent): void {
   const pre = target.closest('pre')
   if (pre && pre.dataset.editing !== 'true') {
     enterCodeEdit(pre)
+    return
+  }
+
+  // 点链接就是跳转；想改文字/目标，把光标放到它末尾（见 refreshFormatState）就会展开源码
+  const link = target.closest('a.external-link, a.note-link, .wikilink-chip') as HTMLElement | null
+  if (link) {
+    event.preventDefault()
+    followLink(link)
     return
   }
 
@@ -829,6 +952,7 @@ function loadRichEditor(): void {
     richEditorRef.value.innerHTML = renderRichHtml(props.content)
     // 相邻代码块先合并再上色，否则会看到两块各自的高亮
     joinAdjacentCodeBlocks(richEditorRef.value)
+    ensureTrailingParagraph(richEditorRef.value)
     highlightCode(richEditorRef.value)
     nextTick(refreshCodeBars)
   }
@@ -866,7 +990,11 @@ function richHtmlToMarkdown(html: string): string {
       case 'S':
       case 'STRIKE': return `~~${content}~~`
       case 'CODE': return `\`${content}\``
-      case 'A': return `[${content}](${element.getAttribute('href') || ''})`
+      case 'A': {
+        const noteTarget = element.getAttribute('data-note-target')
+        if (noteTarget) return `[${content}](${noteTarget})`
+        return `[${content}](${element.getAttribute('href') || ''})`
+      }
       case 'LI': {
         const box = element.querySelector<HTMLElement>('.task-box')
         if (box) return `${box.dataset.checked === 'true' ? '[x]' : '[ ]'} ${content.trim()}`
@@ -937,12 +1065,12 @@ interface CodeBar {
   /** 距视口右边的距离：按钮用 right 定位，宽度随语言名变化也不会跑偏 */
   offsetRight: number
   language: string
+  /** 正在编辑（显示围栏）时不显示按钮 */
+  editing: boolean
 }
 
 const codeBars = ref<CodeBar[]>([])
 const articleRef = ref<HTMLElement | null>(null)
-/** 鼠标悬停在哪个代码块上，用来决定显示哪个复制按钮 */
-const hoveredPreIndex = ref(-1)
 /** 正在编辑（显示围栏）的代码块 */
 let editingPre: HTMLElement | null = null
 
@@ -983,6 +1111,7 @@ function refreshCodeBars(): void {
       right: rect.right,
       offsetRight: window.innerWidth - rect.right + 8,
       language,
+      editing: pre.dataset.editing === 'true',
     })
   })
   codeBars.value = bars
@@ -1114,6 +1243,19 @@ function exitCodeEdit(pre: HTMLElement): void {
  * <p>它们仍是两个独立的块（各自一对围栏、各自的复制按钮），只是把中间的空段落删掉，
  * 间隙交给 CSS 处理（见 pre + pre 的样式）。
  */
+/**
+ * 以表格或代码块结尾时补一个空段落。
+ *
+ * <p>否则光标没有地方可放：文档末尾是表格时点不到它下面，等于锁死加不了新行。
+ */
+function ensureTrailingParagraph(editor: HTMLElement): void {
+  const last = editor.lastElementChild
+  if (!last || (last.tagName !== 'TABLE' && last.tagName !== 'PRE')) return
+  const paragraph = document.createElement('p')
+  paragraph.innerHTML = '<br>'
+  editor.appendChild(paragraph)
+}
+
 function joinAdjacentCodeBlocks(root: HTMLElement): boolean {
   let changed = false
   for (let guard = 0; guard < 50; guard += 1) {
@@ -1250,7 +1392,11 @@ function cellPositionOf(cell: HTMLElement): { row: number; col: number; table: H
 }
 
 function clearCellHighlight(): void {
-  richEditorRef.value?.querySelectorAll('.cell-selected').forEach((cell) => cell.classList.remove('cell-selected'))
+  richEditorRef.value?.querySelectorAll('.cell-selected').forEach((cell) => {
+    cell.classList.remove(
+      'cell-selected', 'cell-edge-top', 'cell-edge-bottom', 'cell-edge-left', 'cell-edge-right',
+    )
+  })
 }
 
 function resetCellSelection(): void {
@@ -1273,6 +1419,11 @@ function paintCellRange(): void {
       const cell = table.rows[r]?.children[c] as HTMLElement | undefined
       if (!cell) continue
       cell.classList.add('cell-selected')
+      // 只给选区的外沿上色，内部格子不描边，避免每格各画一圈、中间出现缝隙
+      cell.classList.toggle('cell-edge-top', r === range.top)
+      cell.classList.toggle('cell-edge-bottom', r === range.bottom)
+      cell.classList.toggle('cell-edge-left', c === range.left)
+      cell.classList.toggle('cell-edge-right', c === range.right)
       const rect = cell.getBoundingClientRect()
       minTop = Math.min(minTop, rect.top)
       minLeft = Math.min(minLeft, rect.left)
@@ -1309,9 +1460,6 @@ function isNearTable(event: MouseEvent, frame: TableFrame): boolean {
 
 function onRichMouseMove(event: MouseEvent): void {
   const target = event.target as HTMLElement
-  const pre = target.closest('pre')
-  hoveredPreIndex.value = pre ? codeBlocks().indexOf(pre as HTMLElement) : -1
-
   const table = target.closest('table') as HTMLTableElement | null
   if (table) {
     const frame = tableFrameOf(table)
@@ -1325,6 +1473,14 @@ function onRichMouseMove(event: MouseEvent): void {
     hoveredTable.value = null
     showAddRow.value = false
     showAddColumn.value = false
+  }
+
+  // 只在鼠标还压着表格时更新手柄；移到手柄本身（表格外）时保留，否则点不到
+  if (table) {
+    updateTableHandles(event, table)
+  } else if (!hoveredTable.value) {
+    rowHandle.value = null
+    colHandle.value = null
   }
 
   if (!draggingCells.value || !cellAnchor.value) return
@@ -1370,18 +1526,29 @@ function clearSelectedCells(): void {
 /**
  * 删除选中的单元格。
  *
- * <p>Markdown 表格没有"洞"，删掉的格子必须靠移行/移列补上：
- * 整行选中就删行，整列选中就删列，其余情况按清空处理。表头行只清空不删。
+ * <p>Markdown 表格必须有表头行，所以表头单元格只能清空、不能删除；
+ * 整行选中删正文行，整列选中删列（至少留一列），全选则整张表删掉。
  */
 function deleteSelectedCells(): void {
   const range = cellRange.value
   const table = tablesInEditor()[range?.tableIndex ?? -1]
   if (!range || !table) return
 
-  const lastCol = Math.max(...Array.from(table.rows).map((row) => row.children.length)) - 1
-  const lastRow = table.rows.length - 1
+  const rows = Array.from(table.rows)
+  const totalRows = rows.length
+  const totalCols = Math.max(...rows.map((row) => row.children.length), 1)
 
-  if (range.left === 0 && range.right === lastCol) {
+  if (range.top === 0 && range.bottom === totalRows - 1 && range.left === 0 && range.right === totalCols - 1) {
+    table.remove()
+    resetCellSelection()
+    syncRichEditor()
+    return
+  }
+
+  const fullRows = range.left === 0 && range.right === totalCols - 1
+  const fullCols = range.top === 0 && range.bottom === totalRows - 1
+
+  if (fullRows) {
     for (let r = range.bottom; r >= range.top; r -= 1) {
       if (r === 0) {
         Array.from(table.rows[0]?.children ?? []).forEach((cell) => { cell.innerHTML = '' })
@@ -1389,15 +1556,30 @@ function deleteSelectedCells(): void {
         table.rows[r]?.remove()
       }
     }
-  } else if (range.top === 0 && range.bottom === lastRow) {
-    for (let r = 0; r <= lastRow; r += 1) {
-      const row = table.rows[r]
-      if (!row) continue
-      for (let c = range.right; c >= range.left; c -= 1) row.children[c]?.remove()
+  } else if (fullCols) {
+    const remaining = totalCols - (range.right - range.left + 1)
+    if (remaining < 1) {
+      // 只剩一列时不能再删，改为清空
+      for (let r = 0; r < totalRows; r += 1) {
+        for (let c = range.left; c <= range.right; c += 1) {
+          const cell = table.rows[r]?.children[c] as HTMLElement | undefined
+          if (cell) cell.innerHTML = ''
+        }
+      }
+    } else {
+      for (let r = 0; r < totalRows; r += 1) {
+        const row = table.rows[r]
+        if (!row) continue
+        for (let c = range.right; c >= range.left; c -= 1) row.children[c]?.remove()
+      }
     }
   } else {
-    clearSelectedCells()
-    return
+    for (let r = range.top; r <= range.bottom; r += 1) {
+      for (let c = range.left; c <= range.right; c += 1) {
+        const cell = table.rows[r]?.children[c] as HTMLElement | undefined
+        if (cell) cell.innerHTML = ''
+      }
+    }
   }
 
   resetCellSelection()
@@ -1423,6 +1605,249 @@ function addTableColumn(): void {
     row.appendChild(document.createElement(index === 0 ? 'th' : 'td'))
   })
   hoveredTable.value = tableFrameOf(table)
+  syncRichEditor()
+}
+
+/** 行/列拖拽：悬停出手柄，按下拖动，目标边界高亮，松手才插入 */
+interface TableHandle {
+  tableIndex: number
+  index: number
+  top: number
+  left: number
+}
+
+interface TableDragState {
+  kind: 'row' | 'col'
+  tableIndex: number
+  sourceIndex: number
+  targetIndex: number | null
+  side: 'before' | 'after'
+  line: { top: number; left: number; width: number; height: number } | null
+}
+
+const rowHandle = ref<TableHandle | null>(null)
+const colHandle = ref<TableHandle | null>(null)
+const tableDrag = ref<TableDragState | null>(null)
+
+function updateTableHandles(event: MouseEvent, table: HTMLTableElement | null): void {
+  rowHandle.value = null
+  colHandle.value = null
+  if (!table || tableDrag.value) return
+
+  const cell = (event.target as HTMLElement).closest('td, th') as HTMLElement | null
+  if (!cell || !table.contains(cell)) return
+  const position = cellPositionOf(cell)
+  if (!position) return
+
+  const tableRect = table.getBoundingClientRect()
+  const rect = cell.getBoundingClientRect()
+  const index = tablesInEditor().indexOf(table)
+
+  // 靠近左边缘：给这一行出手柄（表头行不参与拖动）
+  if (event.clientX <= tableRect.left + 24 && position.row >= 1) {
+    rowHandle.value = {
+      tableIndex: index,
+      index: position.row,
+      top: rect.top + rect.height / 2 - 11,
+      left: tableRect.left - 22,
+    }
+  }
+  // 靠近上边缘：给这一列出 手柄
+  if (event.clientY <= tableRect.top + 24) {
+    colHandle.value = {
+      tableIndex: index,
+      index: position.col,
+      top: tableRect.top - 22,
+      left: rect.left + rect.width / 2 - 11,
+    }
+  }
+}
+
+function startTableDrag(kind: 'row' | 'col', tableIndex: number, sourceIndex: number, event: MouseEvent): void {
+  const table = tablesInEditor()[tableIndex]
+  if (!table) return
+  // 上一次拖拽没正常结束就先收尾，避免监听器叠加
+  if (tableDrag.value) finishTableDrag(false)
+  const drag: TableDragState = {
+    kind,
+    tableIndex,
+    sourceIndex,
+    targetIndex: null,
+    side: 'before',
+    line: null,
+  }
+  tableDrag.value = drag
+  markDragSource(drag, true)
+  window.addEventListener('mousemove', onTableDragMove)
+  window.addEventListener('mouseup', onTableDragEnd)
+  window.addEventListener('blur', cancelTableDrag)
+  document.addEventListener('keydown', onTableDragKeydown)
+}
+
+/** 拖拽被意外打断（切窗口、按 Esc）时的收尾 */
+function cancelTableDrag(): void {
+  finishTableDrag(false)
+}
+
+function onTableDragKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Escape') finishTableDrag(false)
+}
+
+/** 被拖的行/列加选中效果；拖动期间它不动。四周的外沿边也要一起加上 */
+function markDragSource(drag: TableDragState, on: boolean): void {
+  const table = tablesInEditor()[drag.tableIndex]
+  if (!table) return
+
+  if (drag.kind === 'row') {
+    const row = table.rows[drag.sourceIndex]
+    const cells = Array.from(row?.children ?? []) as HTMLElement[]
+    cells.forEach((cell, index) => {
+      cell.classList.toggle('table-drag-source', on)
+      cell.classList.toggle('cell-edge-top', on)
+      cell.classList.toggle('cell-edge-bottom', on)
+      // 左右只在整行的首尾两格画
+      cell.classList.toggle('cell-edge-left', on && index === 0)
+      cell.classList.toggle('cell-edge-right', on && index === cells.length - 1)
+    })
+    return
+  }
+
+  const rows = Array.from(table.rows)
+  rows.forEach((row, index) => {
+    const cell = row.children[drag.sourceIndex] as HTMLElement | undefined
+    if (!cell) return
+    cell.classList.toggle('table-drag-source', on)
+    cell.classList.toggle('cell-edge-left', on)
+    cell.classList.toggle('cell-edge-right', on)
+    // 上下只在整列的首尾两格画
+    cell.classList.toggle('cell-edge-top', on && index === 0)
+    cell.classList.toggle('cell-edge-bottom', on && index === rows.length - 1)
+  })
+}
+
+/** 按坐标找表格里的单元格；elementFromPoint 被浮层挡住时用它兜底 */
+function cellAtPoint(table: HTMLTableElement, x: number, y: number): HTMLElement | null {
+  for (const row of Array.from(table.rows)) {
+    for (const cell of Array.from(row.children) as HTMLElement[]) {
+      const rect = cell.getBoundingClientRect()
+      if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) return cell
+    }
+  }
+  return null
+}
+
+function onTableDragMove(event: MouseEvent): void {
+  const drag = tableDrag.value
+  if (!drag) return
+  // 鼠标键已经松开（可能在窗口外松开的）：按正常结束处理，别留下高亮
+  if (event.buttons === 0) {
+    finishTableDrag(true)
+    return
+  }
+  const table = tablesInEditor()[drag.tableIndex]
+  if (!table) return
+
+  // 指针下面不一定是单元格：手柄、插入线都可能挡着，直接按坐标找格子兜底
+  const element = document.elementFromPoint(event.clientX, event.clientY) as HTMLElement | null
+  const pointed = element?.closest('td, th') as HTMLElement | null
+  const cell = pointed && table.contains(pointed)
+    ? pointed
+    : cellAtPoint(table, event.clientX, event.clientY)
+  if (!cell) {
+    drag.line = null
+    return
+  }
+  const position = cellPositionOf(cell)
+  if (!position) return
+
+  // 还压在自己这一行/列上时不算目标：否则「插到自己后面」等于没动
+  if (drag.kind === 'row' && position.row === drag.sourceIndex) {
+    drag.targetIndex = null
+    drag.line = null
+    return
+  }
+  if (drag.kind === 'col' && position.col === drag.sourceIndex) {
+    drag.targetIndex = null
+    drag.line = null
+    return
+  }
+
+  const rect = cell.getBoundingClientRect()
+  const tableRect = table.getBoundingClientRect()
+
+  if (drag.kind === 'row') {
+    const side = event.clientY < rect.top + rect.height / 2 ? 'before' : 'after'
+    drag.targetIndex = position.row
+    drag.side = side
+    drag.line = {
+      top: side === 'before' ? rect.top : rect.bottom,
+      left: tableRect.left,
+      width: tableRect.width,
+      height: 2,
+    }
+  } else {
+    const side = event.clientX < rect.left + rect.width / 2 ? 'before' : 'after'
+    drag.targetIndex = position.col
+    drag.side = side
+    drag.line = {
+      top: tableRect.top,
+      left: side === 'before' ? rect.left : rect.right,
+      width: 2,
+      height: tableRect.height,
+    }
+  }
+}
+
+function onTableDragEnd(): void {
+  finishTableDrag(true)
+}
+
+/**
+ * 结束拖拽。
+ *
+ * <p>不管有没有落到目标位置，都要先把选中高亮清掉 —— 直接松手或中途被打断时
+ * 如果提前 return，绿色就会一直亮着。
+ */
+function finishTableDrag(commit: boolean): void {
+  window.removeEventListener('mousemove', onTableDragMove)
+  window.removeEventListener('mouseup', onTableDragEnd)
+  window.removeEventListener('blur', cancelTableDrag)
+  document.removeEventListener('keydown', onTableDragKeydown)
+
+  const drag = tableDrag.value
+  tableDrag.value = null
+  if (!drag) return
+
+  markDragSource(drag, false)
+  if (!commit || drag.targetIndex == null) return
+
+  const table = tablesInEditor()[drag.tableIndex]
+  if (!table) return
+
+  const rows = Array.from(table.rows)
+  if (drag.kind === 'row') {
+    const moving = rows[drag.sourceIndex]
+    let target = rows[drag.targetIndex]
+    if (!moving || !target) return
+    // 表头行必须留在最前面：插到它前面时改为插到它后面
+    if (drag.targetIndex === 0 && drag.side === 'before') {
+      target = rows[0]
+      drag.side = 'after'
+    }
+    if (drag.side === 'after') target.after(moving)
+    else target.before(moving)
+  } else {
+    for (const row of rows) {
+      const cells = Array.from(row.children)
+      const moving = cells[drag.sourceIndex]
+      const target = cells[drag.targetIndex]
+      if (!moving || !target) continue
+      if (drag.side === 'after') target.after(moving)
+      else target.before(moving)
+    }
+  }
+
+  hoveredTable.value = null
   syncRichEditor()
 }
 
@@ -1453,6 +1878,19 @@ function refreshFormatState(): void {
     return
   }
 
+  // 光标离开正在编辑的链接源码后，把它重新渲染回链接
+  if (revealedLinkNode && anchor !== revealedLinkNode) {
+    revealedLinkNode = null
+    if (renderRawLinks(editor)) syncRichEditor()
+  }
+
+  // 光标停在某个链接的末尾时展开源码，方便改文字和目标
+  const neighbor = linkBeforeCaret()
+  if (neighbor) {
+    revealLinkSource(neighbor)
+    return
+  }
+
   // 代码块：进去就露出围栏，出来就渲染成高亮块
   const pre = (target as HTMLElement).closest?.('pre') as HTMLElement | null
   if (pre) {
@@ -1471,6 +1909,9 @@ function refreshFormatState(): void {
     }
   }
   commands.task = Boolean((target as HTMLElement).closest?.('ul.task-list'))
+  // 撤销/重做是否可用由浏览器判断：没有可回退的步骤时按钮置灰
+  commands.undo = document.queryCommandEnabled('undo')
+  commands.redo = document.queryCommandEnabled('redo')
   // 待办与两种列表互斥：在待办行里不能同时点亮项目符号或数字符号
   if (commands.task) {
     commands.insertUnorderedList = false
@@ -1749,9 +2190,189 @@ function onRichBlur(): void {
   // 点它不会触发 blur，所以这里不会把刚取好的样式清掉。
   painter.value = null
   maybeExitCodeEdit()
+  // 离开时把源码态的链接重新渲染；手打的 [[标题]] 也在这里转成双链
+  revealedLinkNode = null
+  if (richEditorRef.value && renderRawLinks(richEditorRef.value)) {
+    syncRichEditor()
+  }
   // 编辑时不动 DOM（会把光标弄丢），离开时补一次高亮，颜色回来
   highlightCode(richEditorRef.value)
   refreshCodeBars()
+}
+
+/** 光标紧挨在某个链接后面（或停在链接内部末尾）时，返回这个链接 */
+function linkBeforeCaret(): HTMLElement | null {
+  const selection = window.getSelection()
+  if (!selection || !selection.isCollapsed || selection.rangeCount === 0) return null
+  const range = selection.getRangeAt(0)
+  const node = range.startContainer
+
+  // 光标落在链接内部，且后面没有内容：说明停在链接末尾
+  const element = node.nodeType === Node.TEXT_NODE ? node.parentElement : (node as HTMLElement)
+  const inside = element?.closest('a.note-link, a.external-link, .wikilink-chip') as HTMLElement | null
+  if (inside) {
+    const tail = document.createRange()
+    tail.selectNodeContents(inside)
+    tail.setStart(range.startContainer, range.startOffset)
+    if (tail.toString().trim() === '') return inside
+  }
+
+  let candidate: Node | null
+  if (node.nodeType === Node.TEXT_NODE) {
+    if (range.startOffset !== 0) return null
+    candidate = node.previousSibling
+  } else {
+    candidate = (node as HTMLElement).childNodes[range.startOffset - 1] ?? null
+  }
+
+  return candidate instanceof HTMLElement && candidate.matches('a.note-link, a.external-link, .wikilink-chip')
+    ? candidate
+    : null
+}
+
+/** 正在以源码形式编辑的链接文本节点；光标离开后才重新渲染 */
+let revealedLinkNode: Text | null = null
+
+function followLink(link: HTMLElement): void {
+  if (link.classList.contains('external-link')) {
+    const href = (link as HTMLAnchorElement).href
+    if (href) window.open(href, '_blank', 'noopener')
+    return
+  }
+  const raw = link.dataset.noteTarget || link.dataset.target || ''
+  if (raw) emit('open-note-link', raw)
+}
+
+/** 展开成源码：`[[目标]]` 或 `[文字](目标)`，光标放到末尾方便改 */
+function revealLinkSource(link: HTMLElement): void {
+  let source: string
+  if (link.classList.contains('wikilink-chip')) {
+    source = `[[${link.dataset.target ?? ''}]]`
+  } else if (link.classList.contains('external-link')) {
+    source = `[${link.textContent ?? ''}](${link.getAttribute('href') ?? ''})`
+  } else {
+    source = `[${link.textContent ?? ''}](${link.dataset.noteTarget ?? ''})`
+  }
+
+  const textNode = document.createTextNode(source)
+  link.replaceWith(textNode)
+  const range = document.createRange()
+  range.setStart(textNode, source.length)
+  range.collapse(true)
+  const selection = window.getSelection()
+  selection?.removeAllRanges()
+  selection?.addRange(range)
+  revealedLinkNode = textNode
+  syncRichEditor()
+  refreshFormatState()
+}
+
+function createLinkElement(text: string, target: string): HTMLElement {
+  if (/^https?:\/\//i.test(target)) {
+    const anchor = document.createElement('a')
+    anchor.href = target
+    anchor.target = '_blank'
+    anchor.rel = 'noopener'
+    anchor.className = 'external-link'
+    anchor.setAttribute('contenteditable', 'false')
+    anchor.textContent = text
+    return anchor
+  }
+  const anchor = document.createElement('a')
+  anchor.className = 'note-link'
+  anchor.dataset.noteTarget = target
+  anchor.setAttribute('contenteditable', 'false')
+  anchor.textContent = text
+  return anchor
+}
+
+/** 把正文里的 [[标题]] 与 [文字](目标) 源码转回渲染态 */
+function renderRawLinks(root: HTMLElement): boolean {
+  const wiki = renderRawWikiLinks(root)
+  const markdown = renderRawMarkdownLinks(root)
+  return wiki || markdown
+}
+
+function renderRawMarkdownLinks(root: HTMLElement): boolean {
+  let changed = false
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  const targets: Text[] = []
+  while (walker.nextNode()) {
+    const node = walker.currentNode as Text
+    if (node === revealedLinkNode) continue
+    if (!/\[[^\]\n]+\]\([^)\n]+\)/.test(node.nodeValue ?? '')) continue
+    if (node.parentElement?.closest('pre, code, .wikilink-chip, a')) continue
+    targets.push(node)
+  }
+
+  for (const node of targets) {
+    const text = node.nodeValue ?? ''
+    const fragment = document.createDocumentFragment()
+    const pattern = /\[([^\]\n]+)\]\(([^)\n]+)\)/g
+    let lastIndex = 0
+    let matched = false
+    let match: RegExpExecArray | null
+    while ((match = pattern.exec(text)) !== null) {
+      if (match.index > lastIndex) {
+        fragment.appendChild(document.createTextNode(text.slice(lastIndex, match.index)))
+      }
+      fragment.appendChild(createLinkElement(match[1], match[2]))
+      lastIndex = match.index + match[0].length
+      matched = true
+      changed = true
+    }
+    if (!matched) continue
+    if (lastIndex < text.length) {
+      fragment.appendChild(document.createTextNode(text.slice(lastIndex)))
+    }
+    node.replaceWith(fragment)
+  }
+  return changed
+}
+
+/** 把正文里的 `[[标题]]` 文本转成双链节点；返回是否转换过 */
+function renderRawWikiLinks(root: HTMLElement): boolean {
+  let changed = false
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT)
+  const targets: Text[] = []
+  while (walker.nextNode()) {
+    const node = walker.currentNode as Text
+    if (node === revealedLinkNode) continue
+    if (!/\[\[[^\]\n]+\]\]/.test(node.nodeValue ?? '')) continue
+    if (node.parentElement?.closest('pre, code, .wikilink-chip, a')) continue
+    targets.push(node)
+  }
+
+  for (const node of targets) {
+    const text = node.nodeValue ?? ''
+    const fragment = document.createDocumentFragment()
+    const pattern = /\[\[([^\]\n]+)\]\]/g
+    let lastIndex = 0
+    let matched = false
+    let match: RegExpExecArray | null
+    while ((match = pattern.exec(text)) !== null) {
+      if (match.index > lastIndex) {
+        fragment.appendChild(document.createTextNode(text.slice(lastIndex, match.index)))
+      }
+      const target = match[1].trim()
+      const chip = document.createElement('span')
+      chip.className = 'wikilink-chip'
+      chip.setAttribute('data-target', target)
+      chip.setAttribute('contenteditable', 'false')
+      chip.setAttribute('title', target)
+      chip.textContent = target.split('/').filter(Boolean).pop() ?? target
+      fragment.appendChild(chip)
+      lastIndex = match.index + match[0].length
+      matched = true
+      changed = true
+    }
+    if (!matched) continue
+    if (lastIndex < text.length) {
+      fragment.appendChild(document.createTextNode(text.slice(lastIndex)))
+    }
+    node.replaceWith(fragment)
+  }
+  return changed
 }
 
 /** 清除格式：removeFormat 不管背景色，也不清列表与待办，逐个补上 */
@@ -1831,6 +2452,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   document.removeEventListener('selectionchange', refreshFormatState)
   window.removeEventListener('resize', refreshCodeBars)
+  window.removeEventListener('mousemove', onTableDragMove)
+  window.removeEventListener('mouseup', onTableDragEnd)
 })
 
 /**
@@ -1874,9 +2497,11 @@ defineExpose({ getSelectedText, reloadContent })
 /* 相邻代码块贴合：仍是两个块，只是没有缝 */
 .rich-editor :deep(pre:has(+ pre)) { margin-bottom: 0; padding-bottom: 6px; border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
 .rich-editor :deep(pre + pre) { margin-top: 0; padding-top: 6px; border-top-left-radius: 0; border-top-right-radius: 0; }
-.rich-editor :deep(code) { border-radius: 4px; background: #f1f1ef; padding: 2px 5px; font-family: Consolas, monospace; font-size: 13px; }.rich-editor :deep(.wikilink-chip) { display: inline-flex; align-items: center; border-radius: 4px; background: #e8f5ee; padding: 1px 5px; color: #267653; font-size: .92em; }
-.rich-editor :deep(table) { display: block; max-width: 100%; overflow-x: auto; margin: 16px 0; border-collapse: collapse; }
-.rich-editor :deep(th), .rich-editor :deep(td) { min-width: 120px; height: 40px; border: 1px solid #e4e4e7; padding: 7px 10px; text-align: left; vertical-align: top; }
+.rich-editor :deep(a) { color: #2f8c6b; text-decoration: underline; cursor: pointer; }
+.rich-editor :deep(a.external-link)::after { display: inline-block; width: 11px; height: 11px; margin-left: 3px; background: currentColor; content: ''; vertical-align: -1px; -webkit-mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6'/><polyline points='15 3 21 3 21 9'/><line x1='10' y1='14' x2='21' y2='3'/></svg>") center / contain no-repeat; mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6'/><polyline points='15 3 21 3 21 9'/><line x1='10' y1='14' x2='21' y2='3'/></svg>") center / contain no-repeat; }
+.rich-editor :deep(code) { border-radius: 4px; background: #f1f1ef; padding: 2px 5px; font-family: Consolas, monospace; font-size: 13px; }
+.rich-editor :deep(.wikilink-chip) { color: #2f8c6b; font-size: inherit; text-decoration: underline; cursor: pointer; }
+.rich-editor :deep(table) { display: block; max-width: 100%; overflow-x: auto; margin: 16px 0; border-collapse: collapse; }.rich-editor :deep(th), .rich-editor :deep(td) { min-width: 120px; height: 40px; border: 1px solid #e4e4e7; padding: 7px 10px; text-align: left; vertical-align: top; }
 .rich-editor :deep(th) { background: #f7f7f5; font-weight: 600; }
 .rich-editor :deep(img) { max-width: 100%; border-radius: 6px; }
 .link-suggest { position: fixed; z-index: 320; width: 292px; max-height: 280px; overflow-y: auto; border: 1px solid #e4e4e7; border-radius: 10px; background: #fff; padding: 5px; box-shadow: 0 16px 40px rgba(24, 24, 27, .18); }.link-suggest-item { display: flex; width: 100%; flex-direction: column; align-items: flex-start; gap: 2px; border-radius: 6px; padding: 7px 9px; text-align: left; color: #3f3f46; }
@@ -1889,10 +2514,22 @@ defineExpose({ getSelectedText, reloadContent })
 .code-copy-btn-label { width: auto; min-width: 28px; padding: 0 8px; font-size: 11px; font-weight: 600; letter-spacing: .02em; }
 .table-add-btn { position: fixed; z-index: 40; display: inline-flex; height: 24px; width: 24px; align-items: center; justify-content: center; border: 1px solid #e4e4e7; border-radius: 6px; background: #ffffff; color: #71717a; font-size: 16px; line-height: 1; box-shadow: 0 2px 6px rgba(24, 24, 27, .08); }
 .table-add-btn:hover { border-color: #b9dfcd; color: #247456; }
+.table-handle { position: fixed; z-index: 45; display: inline-flex; height: 22px; width: 22px; align-items: center; justify-content: center; border: 1px solid #b9dfcd; border-radius: 5px; background: #e8f5ee; color: #247456; cursor: grab; box-shadow: 0 2px 6px rgba(24, 24, 27, .12); }
+.table-handle-dragging { pointer-events: none; cursor: grabbing; }
+.table-drag-line { position: fixed; z-index: 44; background: #4fa583; pointer-events: none; }
+.rich-editor :deep(.table-drag-source) { background: #d6efe3; }
 .cell-toolbar { position: fixed; z-index: 40; display: flex; gap: 2px; border: 1px solid #e4e4e7; border-radius: 8px; background: #ffffff; padding: 4px; box-shadow: 0 8px 22px rgba(24, 24, 27, .12); }
 .cell-toolbar button { border-radius: 6px; padding: 6px 10px; font-size: 12px; color: #3f3f46; }
 .cell-toolbar button:hover { background: #f3f3f1; }
-.rich-editor :deep(.cell-selected) { background: #f1ecfe; box-shadow: inset 0 0 0 1px #b8a6f0; }
+.rich-editor :deep(.cell-selected) { background: #e8f5ee; }
+.rich-editor :deep(.cell-selected.cell-edge-top) { border-top-width: 2px; border-top-color: #8fd0b2; }
+.rich-editor :deep(.cell-selected.cell-edge-bottom) { border-bottom-width: 2px; border-bottom-color: #8fd0b2; }
+.rich-editor :deep(.cell-selected.cell-edge-left) { border-left-width: 2px; border-left-color: #8fd0b2; }
+.rich-editor :deep(.cell-selected.cell-edge-right) { border-right-width: 2px; border-right-color: #8fd0b2; }
+.rich-editor :deep(.table-drag-source.cell-edge-top) { border-top-width: 2px; border-top-color: #4fa583; }
+.rich-editor :deep(.table-drag-source.cell-edge-bottom) { border-bottom-width: 2px; border-bottom-color: #4fa583; }
+.rich-editor :deep(.table-drag-source.cell-edge-left) { border-left-width: 2px; border-left-color: #4fa583; }
+.rich-editor :deep(.table-drag-source.cell-edge-right) { border-right-width: 2px; border-right-color: #4fa583; }
 .source-editor { display: block; width: 100%; min-height: 620px; margin-top: 30px; resize: none; border: 1px solid #e7e7e7; border-radius: 6px; background: #fafafa; padding: 16px; outline: none; color: #3f3f46; font-family: Consolas, "Cascadia Code", monospace; font-size: 14px; line-height: 1.75; }
 .reading-content { margin-top: 30px; color: #3f3f46; font-size: 16px; line-height: 1.9; }
 .reading-content :deep(h1) { margin: 28px 0 12px; font-size: 27px; color: #18181b; }
@@ -1909,6 +2546,9 @@ defineExpose({ getSelectedText, reloadContent })
 .reading-content :deep(blockquote) { margin: 14px 0; border-left: 3px solid #94cdb5; padding-left: 14px; color: #71717a; }
 .reading-content :deep(hr) { height: 0; margin: 22px 0; border: 0; border-top: 2px solid #dcdcdc; }
 .reading-content :deep(code) { border-radius: 4px; background: #f1f1ef; padding: 2px 5px; font-family: Consolas, monospace; font-size: 13px; }
+.reading-content :deep(a) { color: #2f8c6b; text-decoration: underline; }
+.reading-content :deep(.wikilink-chip) { color: #2f8c6b; text-decoration: underline; }
+.reading-content :deep(a.external-link)::after { display: inline-block; width: 11px; height: 11px; margin-left: 3px; background: currentColor; content: ''; vertical-align: -1px; -webkit-mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6'/><polyline points='15 3 21 3 21 9'/><line x1='10' y1='14' x2='21' y2='3'/></svg>") center / contain no-repeat; mask: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6'/><polyline points='15 3 21 3 21 9'/><line x1='10' y1='14' x2='21' y2='3'/></svg>") center / contain no-repeat; }
 .reading-content :deep(table) { display: block; max-width: 100%; overflow-x: auto; margin: 16px 0; border-collapse: collapse; }
 .reading-content :deep(pre) { max-width: 100%; overflow-x: auto; }
 .reading-content :deep(th), .reading-content :deep(td) { min-width: 120px; height: 40px; border: 1px solid #e4e4e7; padding: 7px 10px; text-align: left; vertical-align: top; }
