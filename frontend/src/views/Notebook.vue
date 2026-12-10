@@ -686,8 +686,6 @@ async function reloadActiveNote(): Promise<void> {
   noteTitle.value = note.title
   noteContent.value = note.contentMd
   isSynced.value = true
-  await nextTick()
-  noteEditorRef.value?.reloadContent()
 }
 
 const showNotebookManager = ref(false)

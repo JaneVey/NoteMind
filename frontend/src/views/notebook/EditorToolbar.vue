@@ -19,14 +19,6 @@
       title="重做"
       @click="emit('run-command', 'redo')"
     ><Redo2 class="h-4 w-4" /></button>
-    <button
-      class="format-button"
-      :class="formatPainterActive ? 'format-button-on' : ''"
-      title="格式刷：选中一段文字后单击复制格式，双击进入连续模式"
-      @mousedown.prevent
-      @click="emit('toggle-format-painter', false)"
-      @dblclick="emit('toggle-format-painter', true)"
-    ><Paintbrush class="h-4 w-4" /></button>
     <button class="format-button" title="清除格式" @click="emit('clear-format')"><Eraser class="h-4 w-4" /></button>
     <span class="toolbar-divider" />
     <ToolbarMenu>
@@ -107,14 +99,6 @@
       </template>
     </ToolbarMenu>
     <span class="toolbar-divider" />
-    <ToolbarMenu>
-      <template #trigger="{ isOpen, toggle }">
-        <button class="format-button" :class="isOpen ? 'format-button-active' : ''" title="对齐方式" @click="toggle"><component :is="currentAlign.icon" class="h-4 w-4" /></button>
-      </template>
-      <template #panel="{ close }">
-        <div class="align-menu"><button v-for="align in alignOptions" :key="align.value" :class="formatState.commands[align.value] ? 'align-menu-item-active' : ''" :title="align.label" @click="emit('align', align.value); close()"><component :is="align.icon" class="h-4 w-4" /></button></div>
-      </template>
-    </ToolbarMenu>
     <button class="format-button" :class="formatState.commands.task ? 'format-button-on' : ''" title="待办列表" @click="emit('insert-todo')"><ListTodo class="h-4 w-4" /></button>
     <button class="format-button" :class="formatState.commands.insertUnorderedList ? 'format-button-on' : ''" title="项目符号" @click="emit('run-command', 'insertUnorderedList')"><List class="h-4 w-4" /></button>
     <button class="format-button" :class="formatState.commands.insertOrderedList ? 'format-button-on' : ''" title="数字符号" @click="emit('run-command', 'insertOrderedList')"><ListOrdered class="h-4 w-4" /></button>
@@ -141,9 +125,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import {
-  AlignCenter, AlignJustify, AlignLeft, AlignRight, ChevronDown, CirclePlus, Code2, Download, Eraser, Eye,
+  ChevronDown, CirclePlus, Code2, Download, Eraser, Eye,
   FileSearch, Highlighter, IndentDecrease, IndentIncrease, Link, Link2, List, ListOrdered, ListTodo,
-  Minus, MoreHorizontal, Paintbrush, PenLine, Redo2,
+  Minus, MoreHorizontal, PenLine, Redo2,
   Strikethrough, Table2, Undo2,
 } from 'lucide-vue-next'
 import type { EditorFormatState, ViewMode } from './types'
@@ -161,20 +145,15 @@ import ToolbarMenu from './ToolbarMenu.vue'
 const props = withDefaults(defineProps<{
   viewMode: ViewMode
   formatState?: EditorFormatState
-  /** 格式刷已取好样式，等待选中目标 */
-  formatPainterActive?: boolean
 }>(), {
   formatState: () => ({ commands: {}, block: 'p', color: '#3f3f46', highlight: 'transparent' }),
-  formatPainterActive: false,
 })
 
 const emit = defineEmits<{
   'run-command': [command: string, value?: string]
   'clear-format': []
-  'toggle-format-painter': [sticky: boolean]
   'format-block': [tag: string]
   'select-block': [tag: string]
-  align: [command: string]
   'apply-color': [command: string, color: string]
   'insert-table': [payload: { rows: number; cols: number }]
   'export-markdown': []
@@ -202,17 +181,6 @@ const blockOptions = [
   { tag: 'p', label: '正文 1' },
   { tag: 'div', label: '正文 2' },
 ]
-const alignOptions = [
-  { value: 'justifyLeft', label: '左对齐', icon: AlignLeft },
-  { value: 'justifyCenter', label: '居中', icon: AlignCenter },
-  { value: 'justifyRight', label: '右对齐', icon: AlignRight },
-  { value: 'justifyFull', label: '两端对齐', icon: AlignJustify },
-]
-
-/** 对齐按钮的图标跟随当前段落的对齐方式 */
-const currentAlign = computed(
-  () => alignOptions.find((option) => props.formatState.commands[option.value]) ?? alignOptions[0],
-)
 
 const blockLabels: Record<string, string> = {
   h1: '标题', h2: '标题 1', h3: '标题 2', p: '正文 1', div: '正文 2', blockquote: '引用', pre: '代码块',
@@ -281,7 +249,7 @@ function pickTable(close: () => void): void {
 .icon-button, .mode-button { height: 30px; width: 30px; }
 .icon-button:hover, .mode-button:hover, .format-button:hover { background: #f0f0ee; color: #27272a; }
 .mode-button-active { background: var(--mint); color: #247456; }
-.editor-toolbar { display: flex; height: 54px; flex-shrink: 0; align-items: center; gap: 2px; border-bottom: 1px solid #e8e8e8; background: #fff; padding: 0 18px; }
+.editor-toolbar { display: flex; min-height: 54px; flex-shrink: 0; flex-wrap: wrap; align-items: center; gap: 2px; border-bottom: 1px solid #e8e8e8; background: #fff; padding: 6px 18px; }
 .format-button { height: 28px; width: 28px; font-size: 14px; }
 .format-select { display: inline-flex; height: 28px; align-items: center; gap: 4px; border-radius: 5px; padding: 0 8px; font-size: 12px; color: #52525b; }
 .format-select:hover, .format-select-active, .format-button-active { background: #f0f0ee; color: #27272a; }

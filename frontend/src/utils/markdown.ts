@@ -24,13 +24,13 @@ const ALLOWED_TAGS = [
   'h1', 'h2', 'h3', 'p', 'br', 'hr',
   'strong', 'em', 's', 'code', 'pre',
   'span', 'blockquote', 'ul', 'ol', 'li',
-  'mark', 'a', 'img',
+  'mark', 'u', 'a', 'img',
   'table', 'thead', 'tbody', 'tr', 'th', 'td',
 ]
 
 const ALLOWED_ATTR = [
   'class', 'contenteditable', 'href', 'target', 'rel', 'data-target', 'data-checked', 'data-note-target', 'title',
-  'src', 'alt',
+  'src', 'alt', 'width', 'data-embed', 'data-tex', 'data-anchor', 'role', 'aria-checked',
 ]
 
 /** 清洗一段 HTML。全站所有 v-html 的输入都应经过它 */
@@ -57,17 +57,62 @@ function isExternalUrl(value: string): boolean {
 }
 
 /**
- * `[文字](目标)` 的目标分两种：http/https 是外部网址，其余当成笔记名。
+ * 笔记图片目录前缀，由 api 层在登录后写入。
  *
- * <p>内部链接带 `data-note-target`，编辑器里点击它去打开/新建对应笔记；
- * 外部链接由浏览器直接打开，右侧挂一个外链图标。
+ * <p>`![[文件名]]` 里的文件名要拼成可访问地址，而 MinIO 的 endpoint/bucket
+ * 只有后端知道。前缀为空时（游客、或请求还没回来）一律按「找不到」渲染。
+ */
+let noteImageBase = ''
+
+export function setNoteImageBase(base: string): void {
+  noteImageBase = base
+}
+
+/** 名字里可能带 `/`（`文件夹/图片.png`），逐段编码，斜杠本身保留 */
+export function noteImageUrl(name: string): string {
+  return noteImageBase + name.split('/').map(encodeURIComponent).join('/')
+}
+
+const IMAGE_FILE = /\.(png|jpe?g|gif|webp|svg|bmp)$/i
+
+/**
+ * `![[图片.png]]` / `![[图片.png|800]]` 渲染成图片，`|800` 是宽度。
+ *
+ * <p>不是图片后缀的目标（`![[某篇笔记]]`）当普通双链处理 —— 笔记嵌入不支持。
+ * 图片加载失败时由渲染后的 DOM 监听把 `<img>` 换成「找不到」提示。
+ */
+function imageEmbedHtml(name: string, width?: string): string {
+  const label = name.split('/').filter(Boolean).pop() ?? name
+  // 前缀还没拿到（游客 / 请求未回）时直接给占位，避免渲染出一个空 src 的 img
+  if (!noteImageBase) {
+    return `<span class="image-missing" data-embed="${attrValue(name)}">找不到“${label}”。</span>`
+  }
+  const src = noteImageUrl(name)
+  const size = width ? ` width="${Number(width)}"` : ''
+  return `<img src="${attrValue(src)}" alt="${attrValue(label)}" data-embed="${attrValue(name)}"${size}>`
+}
+
+/**
+ * `[文字](目标)` 的目标分三种：`#标题` 是本文档内的锚点，http/https 是外部网址，
+ * 其余当成笔记名。
+ *
+ * <p>锚点链接带 `data-anchor`，点击时在当前文档里滚到同名标题；
+ * 内部链接带 `data-note-target`，点击它去打开/新建对应笔记。
  */
 function linkHtml(text: string, target: string): string {
   const safe = attrValue(target)
   if (isExternalUrl(target)) {
     return `<a href="${safe}" target="_blank" rel="noopener" class="external-link" contenteditable="false">${text}</a>`
   }
+  if (target.startsWith('#')) {
+    return `<a class="anchor-link" data-anchor="${attrValue(target.slice(1))}" contenteditable="false">${text}</a>`
+  }
   return `<a class="note-link" data-note-target="${safe}" contenteditable="false">${text}</a>`
+}
+
+/** `<https://example.com>` 形式的自动链接 */
+function autoLinkHtml(url: string): string {
+  return `<a href="${attrValue(url)}" target="_blank" rel="noopener" class="external-link" contenteditable="false">${url}</a>`
 }
 
 /** 属性值只需要防住双引号：其余字符在进入这里之前已经过 escapeHtml */
@@ -75,13 +120,34 @@ function attrValue(value: string): string {
   return value.replace(/"/g, '&quot;')
 }
 
-/** 行内标记：双链、图片、链接、粗体、删除线、行内码、斜体 */
+/**
+ * 放行少数几个行内 HTML 标签。
+ *
+ * <p>Markdown 本身没有下划线和文字颜色，工具栏那三个按钮只能写 HTML。
+ * 这里只把 escapeHtml 转义过的 `<u>`、`<mark>`、`<span class="pc-xxxxxx">` 还原回来，
+ * 其余标签仍然保持转义；即使还原错了，DOMPurify 还会再兜一次。
+ */
+function withSafeInlineTags(html: string): string {
+  return html
+    .replace(/&lt;(\/?)u&gt;/gi, '<$1u>')
+    .replace(/&lt;(\/?)mark&gt;/gi, '<$1mark>')
+    .replace(/&lt;span class="((?:pc|hc)-[0-9a-f]{6})"&gt;/gi, '<span class="$1">')
+    .replace(/&lt;\/span&gt;/gi, '</span>')
+}
+
+/** 行内标记：双链、高亮、图片、链接、粗体、删除线、行内码、斜体 */
 function buildInline(value: string): string {
-  return escapeHtml(value)
+  return withSafeInlineTags(escapeHtml(value))
+    .replace(/!\[\[([^\[\]|\n]+?)(?:\|(\d+))?\]\]/g, (_match, target: string, width?: string) => {
+      const name = target.trim()
+      return IMAGE_FILE.test(name) ? imageEmbedHtml(name, width) : wikilinkHtml(name)
+    })
     .replace(/\[\[(.*?)\]\]/g, (_match, target: string) => wikilinkHtml(target))
     // 图片要排在链接前面，否则 ![alt](url) 会先被链接规则吃掉，留下一个多余的感叹号
     .replace(/!\[(.*?)\]\((.*?)\)/g, (_match, alt: string, url: string) => `<img src="${attrValue(url)}" alt="${attrValue(alt)}">`)
     .replace(/\[(.*?)\]\((.*?)\)/g, (_match, text: string, url: string) => linkHtml(text, url))
+    .replace(/&lt;((?:https?|mailto):[^\s<>]+)&gt;/g, (_match, url: string) => autoLinkHtml(url))
+    .replace(/==(.*?)==/g, '<mark>$1</mark>')
     .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
     .replace(/~~(.*?)~~/g, '<s>$1</s>')
     .replace(/`(.*?)`/g, '<code>$1</code>')
@@ -95,11 +161,11 @@ export function renderInlineMarkdown(value: string): string {
 /**
  * 待办复选框。
  *
- * <p>用字符而不是 `<input type="checkbox">`：input 在 contenteditable 里是原子元素，
- * 拖动框选会断在它那里，连同一行的文字都选不中。
+ * <p>空 span 由 CSS 画成方框（勾中时填色并补一个白色对勾），不用字符也不用
+ * `<input>`：字符在不同字体下大小不一，input 在可编辑区里是原子元素、会断选区。
  */
 export function taskBoxHtml(checked: boolean): string {
-  return `<span class="task-box" data-checked="${checked}">${checked ? '☑' : '☐'}</span>`
+  return `<span class="task-box" data-checked="${checked}" role="checkbox" aria-checked="${checked}" contenteditable="false"></span>`
 }
 
 /**
@@ -293,9 +359,21 @@ export function renderMarkdown(value: string): string {
   // 否则代码里的 `*`、`_` 会被当成强调标记破坏掉。
   const segments = value.split('```')
   const html = segments
-    .map((segment, index) => (index % 2 === 1 ? renderCodeBlock(segment) : renderTextBlock(segment)))
+    .map((segment, index) => {
+      if (index % 2 === 1) return renderCodeBlock(segment)
+      // 正文段里再按 $$ 切：奇数段是块级公式，交给 KaTeX 后处理
+      return segment
+        .split('$$')
+        .map((part, partIndex) => (partIndex % 2 === 1 ? mathBlockHtml(part) : renderTextBlock(part)))
+        .join('')
+    })
     .join('')
   return sanitizeHtml(html)
+}
+
+/** 块级公式只留一个占位节点，KaTeX 在 DOM 落地后再填；用 p 是因为 div 不在白名单里 */
+function mathBlockHtml(tex: string): string {
+  return `<p class="math-block" data-tex="${attrValue(escapeHtml(tex.trim()))}"></p>`
 }
 
 /** 代码块：首行是语言标识，其余是代码 */
@@ -455,10 +533,16 @@ function renderTextBlock(value: string): string {
 
 /** 行内标记。文本已经过 escapeHtml */
 function inline(text: string): string {
-  return text
+  return withSafeInlineTags(text)
+    .replace(/!\[\[([^\[\]|\n]+?)(?:\|(\d+))?\]\]/g, (_match, target: string, width?: string) => {
+      const name = target.trim()
+      return IMAGE_FILE.test(name) ? imageEmbedHtml(name, width) : wikilinkHtml(name)
+    })
     .replace(/\[\[(.*?)\]\]/g, (_match, target: string) => wikilinkHtml(target))
     .replace(/!\[(.*?)\]\((.*?)\)/g, (_match, alt: string, url: string) => `<img src="${attrValue(url)}" alt="${attrValue(alt)}">`)
     .replace(/\[(.*?)\]\((.*?)\)/g, (_match, text2: string, url: string) => linkHtml(text2, url))
+    .replace(/&lt;((?:https?|mailto):[^\s<>]+)&gt;/g, (_match, url: string) => autoLinkHtml(url))
+    .replace(/==(.*?)==/g, '<mark>$1</mark>')
     .replace(/`(.*?)`/g, '<code>$1</code>')
     .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
     .replace(/\*(.*?)\*/g, '<em>$1</em>')

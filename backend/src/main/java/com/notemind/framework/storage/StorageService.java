@@ -39,7 +39,14 @@ public class StorageService {
     @Value("${minio.bucket}")
     private String bucket;
 
-    public String uploadImage(MultipartFile file, String folder) {
+    /**
+     * 上传图片。
+     *
+     * @param name 调用方指定的对象名（不含扩展名）。为 null 时用随机 UUID。
+     *             笔记里用 `![[文件名]]` 引用图片，必须让对象名可预测，
+     *             否则「名字 → URL」无从对应。
+     */
+    public String uploadImage(MultipartFile file, String folder, String name) {
         if (file == null || file.isEmpty()) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, "文件不能为空");
         }
@@ -51,7 +58,7 @@ public class StorageService {
             throw new BusinessException(ErrorCode.PARAM_INVALID, "图片不能超过 1MB");
         }
 
-        String key = folder + "/" + UUID.randomUUID() + extension;
+        String key = folder + "/" + objectName(name, extension);
         try (InputStream input = file.getInputStream()) {
             minioClient.putObject(PutObjectArgs.builder()
                     .bucket(bucket)
@@ -66,11 +73,40 @@ public class StorageService {
         return publicUrl(key);
     }
 
+    /**
+     * 由调用方给的名字生成对象名。
+     *
+     * <p>名字来自前端（`Pasted image 2026…`），直接当对象键会有路径穿越和非法字符，
+     * 这里只做白名单替换：保留中英文、数字、空格和少量符号，其余一律换成下划线。
+     */
+    private String objectName(String name, String extension) {
+        if (name == null || name.isBlank()) {
+            return UUID.randomUUID() + extension;
+        }
+        String base = name.trim();
+        if (base.toLowerCase().endsWith(extension)) {
+            base = base.substring(0, base.length() - extension.length());
+        }
+        base = base.replaceAll("[\\\\/:*?\"<>|\\p{Cntrl}]", "_").replace("..", "_").trim();
+        if (base.isBlank()) {
+            return UUID.randomUUID() + extension;
+        }
+        if (base.length() > 100) {
+            base = base.substring(0, 100);
+        }
+        return base + extension;
+    }
+
     private String publicUrl(String key) {
         String base = endpoint.endsWith("/")
                 ? endpoint.substring(0, endpoint.length() - 1)
                 : endpoint;
         return base + "/" + bucket + "/" + key;
+    }
+
+    /** 给前端拼图片地址用的目录前缀，结尾带 `/` */
+    public String publicBase(String prefix) {
+        return publicUrl(prefix);
     }
 
     /**

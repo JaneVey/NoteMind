@@ -3,6 +3,8 @@ import { createPinia } from 'pinia'
 import './style.css'
 // 代码块语法高亮配色；只影响 .hljs 里的 token 颜色，不覆盖正文样式
 import 'highlight.js/styles/github.css'
+// 数学公式的排版样式；只服务 .katex 节点
+import 'katex/dist/katex.min.css'
 import App from './App.vue'
 import router from './router'
 import setupRouter from './router/guard'

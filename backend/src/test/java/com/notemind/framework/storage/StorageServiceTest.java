@@ -28,7 +28,7 @@ class StorageServiceTest {
     void rejectsNonImage() {
         MockMultipartFile file = new MockMultipartFile("file", "a.txt", "text/plain", new byte[]{1});
 
-        assertThatThrownBy(() -> service.uploadImage(file, "public/notebook-icon/1"))
+        assertThatThrownBy(() -> service.uploadImage(file, "public/notebook-icon/1", null))
                 .isInstanceOf(BusinessException.class)
                 .extracting(e -> ((BusinessException) e).getCode())
                 .isEqualTo(1001);
@@ -40,7 +40,7 @@ class StorageServiceTest {
         byte[] content = new byte[1024 * 1024 + 1];
         MockMultipartFile file = new MockMultipartFile("file", "a.png", "image/png", content);
 
-        assertThatThrownBy(() -> service.uploadImage(file, "public/notebook-icon/1"))
+        assertThatThrownBy(() -> service.uploadImage(file, "public/notebook-icon/1", null))
                 .isInstanceOf(BusinessException.class)
                 .extracting(e -> ((BusinessException) e).getCode())
                 .isEqualTo(1001);
@@ -51,7 +51,7 @@ class StorageServiceTest {
     void buildsPublicUrl() {
         MockMultipartFile file = new MockMultipartFile("file", "a.png", "image/png", new byte[]{1});
 
-        String url = service.uploadImage(file, "public/notebook-icon/1");
+        String url = service.uploadImage(file, "public/notebook-icon/1", null);
 
         assertThat(url)
                 .startsWith("http://localhost:9000/notemind/public/notebook-icon/1/")
