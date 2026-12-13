@@ -38,6 +38,8 @@ export interface NotebookNote {
   recentGroup: RecentGroupLabel
   updatedAt: number
   createdAt: number
+  /** 搜索结果里由后端算好的命中次数 */
+  matchCount?: number
 }
 
 /** 笔记本页的文件夹；时间用于和笔记共用同一套排序 */
@@ -94,12 +96,10 @@ export interface LinkCandidate {
 
 /** 编辑器当前光标处的格式状态，用于点亮工具栏 */
 export interface EditorFormatState {
-  /** 行内命令是否生效：bold / italic / underline / strikeThrough / 列表 / 对齐 */
+  /** 行内命令是否生效：bold / italic / strikeThrough / inlineCode / 列表 */
   commands: Record<string, boolean>
-  /** 当前块级格式：h1 / h2 / h3 / p / div / blockquote / pre */
+  /** 当前块级格式：h1 / h2 / h3 / p / blockquote / pre */
   block: string
-  /** 当前文字颜色，形如 rgb(63, 63, 70) */
-  color: string
   /** 当前背景高亮，形如 rgb(255, 240, 174)；没有高亮时为 transparent */
   highlight: string
 }

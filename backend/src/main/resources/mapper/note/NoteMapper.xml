@@ -8,7 +8,23 @@
                notebook_id,
                folder_id,
                title,
+        <choose>
+            <when test="keyword != null and keyword != ''">
+               CASE
+                   WHEN POSITION(LOWER(CAST(#{keyword} AS TEXT)) IN LOWER(content_md)) > 0
+                       THEN SUBSTRING(content_md FROM GREATEST(1, POSITION(LOWER(CAST(#{keyword} AS TEXT)) IN LOWER(content_md)) - 40) FOR 160)
+                   ELSE LEFT(content_md, 200)
+               END AS excerpt,
+               (
+                   (LENGTH(LOWER(title)) - LENGTH(REPLACE(LOWER(title), LOWER(CAST(#{keyword} AS TEXT)), ''))) / LENGTH(CAST(#{keyword} AS TEXT))
+                   + (LENGTH(LOWER(content_md)) - LENGTH(REPLACE(LOWER(content_md), LOWER(CAST(#{keyword} AS TEXT)), ''))) / LENGTH(CAST(#{keyword} AS TEXT))
+               ) AS match_count,
+            </when>
+            <otherwise>
                LEFT(content_md, 200) AS excerpt,
+               0 AS match_count,
+            </otherwise>
+        </choose>
                word_count,
                is_pinned             AS pinned,
                created_at,
@@ -21,8 +37,8 @@
             AND folder_id = #{folderId}
         </if>
         <if test="keyword != null and keyword != ''">
-            AND (title ILIKE CONCAT('%', #{keyword}, '%')
-                 OR content_md ILIKE CONCAT('%', #{keyword}, '%'))
+            AND (title ILIKE ('%' || CAST(#{keyword} AS TEXT) || '%')
+                 OR content_md ILIKE ('%' || CAST(#{keyword} AS TEXT) || '%'))
         </if>
         ORDER BY is_pinned DESC, updated_at DESC
     </select>

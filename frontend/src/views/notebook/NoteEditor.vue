@@ -5,17 +5,16 @@
       :format-state="formatState"
       :insert-disabled="cellEditing"
       @run-command="runCommand"
-      @clear-format="clearFormat"
       @format-block="setBlock"
       @select-block="setBlock"
-      @apply-color="applyColor"
       @insert-table="insertTable"
       @export-markdown="exportMarkdown"
       @insert-wiki-link="insertWikiLink"
       @insert-markdown-link="openLinkDialog"
       @insert-todo="insertTodo"
       @insert-horizontal-rule="insertRule"
-      @toggle-find="openSearch"
+      @insert-math="insertMath"
+      @insert-footnote="insertFootnote"
       @toggle-mode="toggleViewMode"
     />
 
@@ -47,11 +46,13 @@
           class="editor-body"
           :model-value="content"
           :link-candidates="linkCandidates"
+          :note-title="title"
           @update:model-value="onEditorInput"
           @change="emit('change')"
           @update:format-state="formatState = $event"
           @cell-editing="cellEditing = $event"
           @open-note-link="emit('open-note-link', $event)"
+          @search-tag="emit('search-tag', $event)"
         />
 
         <textarea
@@ -116,6 +117,8 @@ const emit = defineEmits<{
   change: []
   /** 点击正文里的内部链接：交给页面容器决定打开还是新建 */
   'open-note-link': [target: string]
+  /** 点击 #标签：交给页面容器打开搜索面板 */
+  'search-tag': [tag: string]
 }>()
 
 const editorRef = ref<InstanceType<typeof MarkdownEditor> | null>(null)
@@ -128,7 +131,6 @@ const titleDraft = ref(props.title)
 const formatState = ref<EditorFormatState>({
   commands: {},
   block: 'p',
-  color: '#3f3f46',
   highlight: 'transparent',
 })
 /** 光标在表格格子里时禁用工具栏的「插入」，避免块级内容插到表格外面 */
@@ -218,20 +220,6 @@ function setBlock(tag: string): void {
   editorRef.value?.setBlock(tag)
 }
 
-function clearFormat(): void {
-  editorRef.value?.clearFormat()
-}
-
-function applyColor(command: string, color: string): void {
-  if (command === 'hiliteColor') {
-    if (!color || color === 'transparent') editorRef.value?.clearHighlight()
-    else editorRef.value?.runCommand('highlightColor', color)
-    return
-  }
-  if (color === '#3f3f46') editorRef.value?.clearColor()
-  else editorRef.value?.runCommand('color', color)
-}
-
 function insertTable(payload: { rows: number; cols: number }): void {
   editorRef.value?.insertTable(payload.rows, payload.cols)
 }
@@ -244,12 +232,16 @@ function insertRule(): void {
   editorRef.value?.insertRule()
 }
 
-function insertWikiLink(): void {
-  editorRef.value?.insertWikiLink()
+function insertMath(): void {
+  editorRef.value?.insertMath()
 }
 
-function openSearch(): void {
-  editorRef.value?.openSearch()
+function insertFootnote(): void {
+  editorRef.value?.insertFootnote()
+}
+
+function insertWikiLink(): void {
+  editorRef.value?.insertWikiLink()
 }
 
 function openLinkDialog(): void {
@@ -311,11 +303,26 @@ function onReadingClick(event: MouseEvent): void {
     return
   }
 
+  const tag = target.closest<HTMLElement>('.tag-chip')
+  if (tag) {
+    event.preventDefault()
+    const name = tag.dataset.tag ?? ''
+    if (name) emit('search-tag', name)
+    return
+  }
+
   const note = target.closest<HTMLElement>('.note-link, .wikilink-chip')
   if (note) {
     event.preventDefault()
-    const name = note.dataset.noteTarget ?? note.dataset.target ?? ''
-    if (name) emit('open-note-link', name)
+    const noteTarget = note.dataset.noteTarget ?? ''
+    const anchor = note.dataset.anchor ?? ''
+    // `[[#标题]]` 是同篇跳转，不换笔记
+    if (!noteTarget && anchor) {
+      scrollToAnchor(anchor)
+      return
+    }
+    const name = noteTarget || note.dataset.target || ''
+    if (name) emit('open-note-link', anchor ? `${name}#${anchor}` : name)
   }
 }
 
@@ -354,15 +361,38 @@ function toggleTaskAt(index: number): void {
 }
 
 function scrollToAnchor(anchor: string): void {
+  if (props.viewMode !== 'reading') {
+    editorRef.value?.scrollToAnchor(anchor)
+    return
+  }
   const root = readingRef.value
-  const text = anchor.trim()
+  const text = anchor.trim().replace(/^\^/, '')
   if (!root || !text) return
-  const heading = Array.from(root.querySelectorAll<HTMLElement>('h1, h2, h3'))
+
+  const block = Array.from(root.querySelectorAll<HTMLElement>('[data-block-id]'))
+    .find((item) => item.dataset.blockId === text)
+  if (block) {
+    block.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    flashElement(block)
+    return
+  }
+
+  const heading = Array.from(root.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6'))
     .find((item) => (item.textContent ?? '').trim() === text)
-  heading?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  if (!heading) return
+  heading.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  flashElement(heading)
 }
 
-defineExpose({ getSelectedText, insertImageEmbed })
+/** 跳转目标闪两下，和脚注的解释一样，方便确认落在哪里 */
+function flashElement(element: HTMLElement): void {
+  element.classList.remove('anchor-flash')
+  void element.offsetWidth
+  element.classList.add('anchor-flash')
+  window.setTimeout(() => element.classList.remove('anchor-flash'), 1700)
+}
+
+defineExpose({ getSelectedText, insertImageEmbed, scrollToAnchor })
 </script>
 
 <style scoped>
@@ -435,4 +465,40 @@ defineExpose({ getSelectedText, insertImageEmbed })
 }
 .reading-content :deep(.math-block) { margin: 14px 0; overflow-x: auto; text-align: center; }
 .reading-content :deep(mark) { border-radius: 3px; background: #fff3b0; padding: 0 2px; }
+.reading-content :deep(.ta-center) { text-align: center; }
+.reading-content :deep(.ta-right) { text-align: right; }
+.reading-content :deep(.tag-chip) {
+  display: inline-block;
+  border-radius: 5px;
+  background: #eef6f1;
+  padding: 0 5px;
+  color: #2f8c6b;
+  font-size: .92em;
+  line-height: 1.6;
+  cursor: pointer;
+}
+.reading-content :deep(.tag-chip:hover) { background: #dcefe4; }
+.reading-content :deep(.footnote-ref) { font-size: .75em; line-height: 0; vertical-align: super; }
+.reading-content :deep(.footnote-ref a) { color: #2f8c6b; padding: 0 2px; text-decoration: none; }
+.reading-content :deep(.footnote-section) { margin-top: 30px; color: #71717a; font-size: 13px; line-height: 1.8; }
+.reading-content :deep(.footnote-section hr) { margin: 0 0 12px; border-top: 1px solid #e4e4e7; }
+.reading-content :deep(.footnote-section ol) { margin: 0 0 0 22px; }
+.reading-content :deep(.footnote-section li) { margin: 4px 0; }
+.reading-content :deep(.footnote-section li:target) {
+  border-radius: 4px;
+  background: #fdf6d8;
+  animation: footnote-target-flash 1.8s ease-out;
+}
+@keyframes footnote-target-flash {
+  0%, 18%, 36% { background-color: #fde68a; }
+  9%, 27%, 100% { background-color: #fdf6d8; }
+}
+.reading-content :deep(.anchor-flash) {
+  border-radius: 4px;
+  animation: anchor-flash 1.7s ease-out;
+}
+@keyframes anchor-flash {
+  0%, 22%, 44% { background-color: #fde68a; }
+  11%, 33%, 100% { background-color: transparent; }
+}
 </style>

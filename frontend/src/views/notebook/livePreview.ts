@@ -8,7 +8,15 @@ import {
   type ViewUpdate,
 } from '@codemirror/view'
 import { parseBlocks, isValidTable, type MdBlock } from '@/utils/markdownBlocks'
-import { highlightCode, languageLabel, renderInlineMarkdown, renderRichHtml } from '@/utils/markdown'
+import {
+  collectFootnotes,
+  highlightCode,
+  languageLabel,
+  renderInlineMarkdown,
+  renderRichHtml,
+  scanComments,
+  type FootnoteContext,
+} from '@/utils/markdown'
 import { applyPaletteClasses, renderMathBlock, renderMathIn } from '@/utils/richDom'
 import { decorateImages } from './imageWidgets'
 
@@ -28,6 +36,19 @@ function fenceBody(source: string): string {
   lines.shift()
   if (lines.length && /^\s{0,3}```/.test(lines[lines.length - 1])) lines.pop()
   return lines.join('\n')
+}
+
+/** 把用户写的锚点文本安全地拼进正则 */
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/** 短暂高亮一个脚注定义；重复点击时重启动画 */
+function flashFootnote(element: HTMLElement): void {
+  element.classList.remove('cm-footnote-flash')
+  void element.offsetWidth
+  element.classList.add('cm-footnote-flash')
+  window.setTimeout(() => element.classList.remove('cm-footnote-flash'), 1600)
 }
 
 const COPY_ICON = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>'
@@ -134,8 +155,18 @@ function createTableDom(block: MdBlock, source: string, view: EditorView): HTMLE
    * <p>格子内换行用 `<textarea>` + `Shift+Enter`；Markdown 表格里不能有真实换行，
    * 写回时换成 `<br>`，读回来时再还原成换行。
    */
-  const makeCell = (text: string, header: boolean): HTMLTableCellElement => {
+  /** 分隔行的对齐标记：`:---:` 居中、`---:` 右对齐，剩下的都是默认左对齐 */
+  const alignOf = (index: number): string => {
+    const cell = separatorCells[index] ?? ''
+    if (cell.startsWith(':') && cell.endsWith(':')) return 'center'
+    if (cell.endsWith(':')) return 'right'
+    return ''
+  }
+
+  const makeCell = (text: string, header: boolean, colIndex: number): HTMLTableCellElement => {
     const cell = document.createElement(header ? 'th' : 'td')
+    const align = alignOf(colIndex)
+    if (align) cell.style.textAlign = align
     const view = document.createElement('span')
     view.className = 'cm-table-cell-view'
     const input = document.createElement('textarea')
@@ -174,7 +205,7 @@ function createTableDom(block: MdBlock, source: string, view: EditorView): HTMLE
 
   const makeRow = (cells: string[], header: boolean): HTMLTableRowElement => {
     const tr = document.createElement('tr')
-    cells.forEach((text) => tr.appendChild(makeCell(text, header)))
+    cells.forEach((text, index) => tr.appendChild(makeCell(text, header, index)))
     return tr
   }
 
@@ -243,7 +274,7 @@ function createTableDom(block: MdBlock, source: string, view: EditorView): HTMLE
 
   const addColumn = (): void => {
     rowsOf().forEach((tr, rowIndex) => {
-      tr.appendChild(makeCell('', rowIndex === 0))
+      tr.appendChild(makeCell('', rowIndex === 0, tr.children.length))
     })
     separatorCells.push('---')
     reindex()
@@ -807,15 +838,27 @@ function createTableDom(block: MdBlock, source: string, view: EditorView): HTMLE
 }
 
 class BlockWidget extends WidgetType {
+  private readonly footnoteKey: string
+
   constructor(
     private readonly block: MdBlock,
     private readonly source: string,
+    private readonly footnotes: FootnoteContext,
+    /** 整块都在注释里：不再按标题/表格解析，整段显示成灰色 */
+    private readonly wholeComment: boolean,
+    /** 注释从上一块延续进来；本块开头那段也是注释 */
+    private readonly startsInComment: boolean,
   ) {
     super()
+    this.footnoteKey = Array.from(footnotes.numbers).map(([id, number]) => `${id}:${number}`).join('|')
   }
 
   eq(other: BlockWidget): boolean {
-    return other.source === this.source && other.block.kind === this.block.kind
+    return other.source === this.source
+      && other.block.kind === this.block.kind
+      && other.footnoteKey === this.footnoteKey
+      && other.wholeComment === this.wholeComment
+      && other.startsInComment === this.startsInComment
   }
 
   toDOM(view: EditorView): HTMLElement {
@@ -846,6 +889,24 @@ class BlockWidget extends WidgetType {
         return
       }
 
+      // 标签：交给页面去打开搜索面板
+      const tag = target?.closest<HTMLElement>('.tag-chip')
+      if (tag) {
+        event.preventDefault()
+        const name = tag.dataset.tag ?? ''
+        if (name) view.dom.dispatchEvent(new CustomEvent('nm:search-tag', { detail: name, bubbles: true }))
+        return
+      }
+
+      // 脚注引用：滚到对应的定义块并闪一下，避免一堆脚注时分不清是哪一个
+      const footnote = target?.closest<HTMLElement>('.footnote-ref')
+      if (footnote) {
+        event.preventDefault()
+        const id = footnote.dataset.footnote ?? ''
+        if (id) this.scrollToFootnote(view, id)
+        return
+      }
+
       const link = target?.closest<HTMLElement>('.note-link, .wikilink-chip, .external-link')
       if (link) {
         // 文档在 contenteditable 里，浏览器的默认跳转不会发生，得自己开
@@ -855,9 +916,16 @@ class BlockWidget extends WidgetType {
           if (url) window.open(url, '_blank', 'noopener,noreferrer')
           return
         }
-        const noteTarget = link.dataset.noteTarget ?? link.dataset.target ?? ''
-        if (noteTarget) {
-          view.dom.dispatchEvent(new CustomEvent('nm:open-link', { detail: noteTarget, bubbles: true }))
+        const noteTarget = link.dataset.noteTarget ?? ''
+        const anchorTarget = link.dataset.anchor ?? ''
+        if (!noteTarget && anchorTarget) {
+          view.dom.dispatchEvent(new CustomEvent('nm:scroll-anchor', { detail: anchorTarget, bubbles: true }))
+          return
+        }
+        const targetNote = noteTarget || (link.dataset.target ?? '')
+        if (targetNote) {
+          const detail = anchorTarget ? `${targetNote}#${anchorTarget}` : targetNote
+          view.dom.dispatchEvent(new CustomEvent('nm:open-link', { detail, bubbles: true }))
         }
         return
       }
@@ -903,11 +971,41 @@ class BlockWidget extends WidgetType {
     }
   }
 
-  /** 锚点链接：在当前文档里找同名标题，把光标挪过去并滚到可见处 */
+  /** 脚注引用：按源码位置滚到定义行。远处的块还没渲染成 DOM，不能直接查节点 */
+  private scrollToFootnote(view: EditorView, id: string): void {
+    const doc = view.state.doc
+    const pattern = new RegExp(`^\\[\\^${escapeRegExp(id)}\\]:`)
+    for (let number = 1; number <= doc.lines; number += 1) {
+      const line = doc.line(number)
+      if (!pattern.test(line.text)) continue
+      view.dispatch({ effects: EditorView.scrollIntoView(line.from, { y: 'center' }) })
+      // 滚动后等一帧让块渲染出来，再找到定义节点闪一下
+      window.setTimeout(() => {
+        const definition = Array.from(view.dom.querySelectorAll<HTMLElement>('[data-footnote-id]'))
+          .find((element) => element.dataset.footnoteId === id)
+        if (definition) flashFootnote(definition)
+      }, 80)
+      return
+    }
+  }
+
+  /** 锚点链接：先在当前文档里找同名标题，再找 `^块id`，找到就挪光标并滚到可见处 */
   private scrollToAnchor(view: EditorView, anchor: string): void {
-    const text = anchor.trim()
+    const text = anchor.trim().replace(/^\^/, '')
     if (!text) return
     const doc = view.state.doc
+    for (let number = 1; number <= doc.lines; number += 1) {
+      const line = doc.line(number)
+      // 写法与 renderTextBlock / renderRichHtml 里剥块 id 的规则保持一致
+      if (!new RegExp(`(?:^|[ \\t])\\^${escapeRegExp(text)}[ \\t]*$`).test(line.text)) continue
+      const pos = line.from + Math.max(0, line.text.lastIndexOf(`^${text}`))
+      view.dispatch({
+        selection: { anchor: pos },
+        effects: EditorView.scrollIntoView(pos, { y: 'start', yMargin: 60 }),
+      })
+      view.focus()
+      return
+    }
     for (let number = 1; number <= doc.lines; number += 1) {
       const line = doc.line(number)
       const match = line.text.match(/^\s{0,3}#{1,6}\s+(.*)$/)
@@ -954,6 +1052,33 @@ class BlockWidget extends WidgetType {
   }
 
   private paint(wrap: HTMLElement, view: EditorView): void {
+    if (this.wholeComment) {
+      const paragraph = document.createElement('p')
+      const span = document.createElement('span')
+      span.className = 'md-comment'
+      span.textContent = this.source
+      paragraph.appendChild(span)
+      wrap.appendChild(paragraph)
+      return
+    }
+
+    if (this.block.kind === 'footnote') {
+      const match = this.source.match(/^\[\^([^\]\s]+)\]:[ \t]*(.*)$/)
+      const id = match?.[1] ?? ''
+      const number = this.footnotes.numbers.get(id) ?? '?'
+      const def = document.createElement('div')
+      def.className = 'cm-footnote-def'
+      def.dataset.footnoteId = id
+      const label = document.createElement('span')
+      label.className = 'cm-footnote-label'
+      label.textContent = `[${number}]`
+      const body = document.createElement('span')
+      body.innerHTML = renderInlineMarkdown(match?.[2] ?? '')
+      def.append(label, body)
+      wrap.appendChild(def)
+      return
+    }
+
     if (this.block.kind === 'fence') {
       const body = fenceBody(this.source)
 
@@ -1016,7 +1141,7 @@ class BlockWidget extends WidgetType {
       return
     }
 
-    wrap.innerHTML = renderRichHtml(this.source)
+    wrap.innerHTML = renderRichHtml(this.source, this.footnotes, this.startsInComment)
     applyPaletteClasses(wrap)
     renderMathIn(wrap)
 
@@ -1057,6 +1182,9 @@ class BlockWidget extends WidgetType {
 function buildDecorations(state: EditorState): DecorationSet {
   const text = state.doc.toString()
   const blocks = parseBlocks(text)
+  const footnotes = collectFootnotes(text)
+  // 注释在编辑态是灰色文本，不是隐藏；先算出每块与注释区间的重叠关系
+  const comments = scanComments(text).filter((segment) => segment.comment)
   const ranges = state.selection.ranges
   const decorations: Range<Decoration>[] = []
 
@@ -1068,8 +1196,14 @@ function buildDecorations(state: EditorState): DecorationSet {
     const active = !renderedTable
       && ranges.some((range) => range.from <= block.to && range.to >= block.from)
     if (active) continue
+    const wholeComment = comments.some((segment) => segment.from <= block.from && segment.to >= block.to)
+    const startsInComment = !wholeComment
+      && comments.some((segment) => segment.from < block.from && segment.to > block.from)
     decorations.push(
-      Decoration.replace({ block: true, widget: new BlockWidget(block, source) })
+      Decoration.replace({
+        block: true,
+        widget: new BlockWidget(block, source, footnotes, wholeComment, startsInComment),
+      })
         .range(block.from, block.to),
     )
   }

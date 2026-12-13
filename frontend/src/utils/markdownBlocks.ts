@@ -8,7 +8,7 @@
  * 因为 CodeMirror 的块级替换装饰必须落在行边界上。
  */
 
-export type BlockKind = 'paragraph' | 'heading' | 'list' | 'quote' | 'fence' | 'table' | 'rule' | 'math'
+export type BlockKind = 'paragraph' | 'heading' | 'list' | 'quote' | 'fence' | 'table' | 'rule' | 'math' | 'footnote'
 
 export interface MdBlock {
   kind: BlockKind
@@ -48,6 +48,7 @@ const RE_QUOTE = /^\s{0,3}>/
 const RE_TABLE = /^\s{0,3}\|/
 const RE_LIST = /^\s{0,3}(?:[-*+]|\d{1,9}[.)])\s+/
 const RE_MATH = /^\s{0,3}\$\$/
+const RE_FOOTNOTE_DEF = /^\s{0,3}\[\^[^\]\s]+\]:/
 
 /** 这一行是否开启一个新的块（段落遇到它就该收尾） */
 function startsBlock(text: string): boolean {
@@ -56,6 +57,7 @@ function startsBlock(text: string): boolean {
     || RE_QUOTE.test(text)
     || RE_TABLE.test(text)
     || RE_MATH.test(text)
+    || RE_FOOTNOTE_DEF.test(text)
     || RE_RULE.test(text)
     || RE_LIST.test(text)
 }
@@ -93,11 +95,19 @@ export function parseBlocks(text: string): MdBlock[] {
       let j = i + 1
       while (j < lines.length && !lines[j].text.includes('$$')) j += 1
       const end = Math.min(j, lines.length - 1)
-      const body = lines.slice(i + 1, end).map((item) => item.text)
+      // 开头的 $$ 后面可能已经写了内容，不能丢
+      const body = sameLine.trim() ? [sameLine] : []
+      body.push(...lines.slice(i + 1, end).map((item) => item.text))
       const tail = lines[end].text.replace(/\$\$.*$/, '')
       if (tail.trim()) body.push(tail)
       blocks.push({ kind: 'math', from: line.from, to: lines[end].to, tex: body.join('\n').trim() })
       i = end + 1
+      continue
+    }
+
+    if (RE_FOOTNOTE_DEF.test(line.text)) {
+      blocks.push({ kind: 'footnote', from: line.from, to: line.to })
+      i += 1
       continue
     }
 

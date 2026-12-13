@@ -37,7 +37,11 @@ export const useImageStore = defineStore('noteImage', () => {
     return map
   })
 
-  setImageResolver((name) => byName.value.get(lastSegment(name)) ?? null)
+  /** 把「名字 → 地址」的查询注册给渲染层；重复注册只是换一个等价闭包 */
+  function installResolver(): void {
+    setImageResolver((name) => byName.value.get(lastSegment(name)) ?? null)
+  }
+  installResolver()
 
   function touch(): void {
     version.value += 1
@@ -64,6 +68,8 @@ export const useImageStore = defineStore('noteImage', () => {
 
   /** 首次使用时拉一次清单；并发调用只发一次请求 */
   async function ensureLoaded(): Promise<void> {
+    // 组件挂载时顺手补注册：开发期渲染模块被热更新后，解析器会丢
+    installResolver()
     if (loaded.value || loading.value) return
     loading.value = true
     try {

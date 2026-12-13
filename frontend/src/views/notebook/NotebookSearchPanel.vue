@@ -1,7 +1,7 @@
 <template>
   <label class="relative block">
     <Search class="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400" />
-    <input v-model="searchKeyword" class="search-input" placeholder="搜索标题和正文" autofocus />
+    <input v-model="searchKeyword" class="search-input" placeholder="搜索标题和正文，支持 tag:#标签" autofocus />
     <button v-if="searchKeyword" class="absolute right-2 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700" title="清空搜索" @click.prevent="searchKeyword = ''">
       <X class="h-4 w-4" />
     </button>
@@ -37,7 +37,9 @@
         </span>
       </button>
     </div>
-    <div v-else class="search-empty-state">没有找到“{{ searchKeyword }}”相关的笔记。</div>
+    <div v-else class="search-empty-state">
+      {{ searching ? '搜索中…' : `没有找到“${searchTerm}”相关的笔记。` }}
+    </div>
   </template>
   <div v-else class="search-start-state">
     <Search class="h-5 w-5" />
@@ -46,22 +48,28 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Check, ChevronDown, Folder, Search, X } from 'lucide-vue-next'
 import { useDropdown } from '@/composables/useDropdown'
+import { getNotes } from '@/api/note'
 import type { Id } from '@/types/common'
+import type { NoteListItem } from '@/types/note'
+import { formatRelativeTime } from '@/utils/format'
 import { escapeHtml, sanitizeHtml } from '@/utils/markdown'
 import { compareNotesBy, findFolderName, sortOptions } from './noteList'
-import type { NotebookFolder, NotebookNote, SortOption } from './types'
+import type { NotebookFolder, NotebookNote, RecentGroupLabel, SortOption } from './types'
 
 /**
  * 侧栏「搜索」Tab：关键词搜索标题与正文，命中处高亮。
  *
- * <p>关键词与排序只在本组件内使用，所以状态留在组件里；笔记数据由页面容器传入。
+ * <p>搜索必须走后端：列表里的正文只有前 200 个字符，长文末尾的内容本地搜不到。
+ * 关键词变化时防抖请求，避免每敲一个字发一次。
  */
 const props = defineProps<{
-  notes: NotebookNote[]
+  notebookId: Id | null
   folders: NotebookFolder[]
+  /** 从正文点标签进来时的预填值 */
+  seed?: { query: string; nonce: number } | null
 }>()
 
 const emit = defineEmits<{
@@ -70,52 +78,91 @@ const emit = defineEmits<{
 
 const searchKeyword = ref('')
 const searchSort = ref<SortOption>('updatedDesc')
+const results = ref<NotebookNote[]>([])
+const searching = ref(false)
+let searchTimer: number | null = null
+let requestId = 0
+
+/** `tag:#标签` 是标签搜索的写法，真正交给后端的是后面的 `#标签` */
+const searchTerm = computed(() => searchKeyword.value.trim().replace(/^tag:\s*/i, '').trim())
+
+watch(() => props.seed?.nonce, () => {
+  searchKeyword.value = props.seed?.query ?? ''
+}, { immediate: true })
+
+watch([() => props.notebookId, searchTerm], ([notebookId, term]) => {
+  if (searchTimer !== null) window.clearTimeout(searchTimer)
+  if (!notebookId || !term) {
+    results.value = []
+    searching.value = false
+    return
+  }
+  searching.value = true
+  searchTimer = window.setTimeout(() => {
+    searchTimer = null
+    void runSearch(notebookId, term)
+  }, 220)
+}, { immediate: true })
+
+async function runSearch(notebookId: Id, term: string): Promise<void> {
+  const current = ++requestId
+  try {
+    const items = await getNotes(notebookId, undefined, term)
+    if (current === requestId) results.value = items.map(toResult)
+  } catch {
+    if (current === requestId) results.value = []
+  } finally {
+    if (current === requestId) searching.value = false
+  }
+}
+
+function toResult(item: NoteListItem): NotebookNote {
+  return {
+    id: item.id,
+    title: item.title,
+    content: item.excerpt ?? '',
+    folderId: item.folderId,
+    updatedLabel: formatRelativeTime(item.updatedAt),
+    recentGroup: recentGroupOf(item.updatedAt),
+    updatedAt: new Date(item.updatedAt).getTime(),
+    createdAt: new Date(item.createdAt).getTime(),
+    matchCount: item.matchCount ?? 0,
+  }
+}
+
+function recentGroupOf(iso: string): RecentGroupLabel {
+  const days = (Date.now() - new Date(iso).getTime()) / 86_400_000
+  if (days < 1) return '今天'
+  if (days < 7) return '过去 7 天'
+  return '过去 30 天'
+}
 
 const searchSortMenuRef = ref<HTMLElement | null>(null)
 const { isOpen: showSearchSortMenu, toggle: toggleSearchSortMenu, close: closeSearchSortMenu } = useDropdown(searchSortMenuRef)
 
 const searchSortLabel = computed(() => sortOptions.find((option) => option.value === searchSort.value)?.label || '')
-const searchResults = computed(() => {
-  const keyword = searchKeyword.value.trim().toLowerCase()
-  if (!keyword) return []
-  const matchedNotes = props.notes.filter((note) => `${note.title}\n${note.content}`.toLowerCase().includes(keyword))
-  return matchedNotes.sort((left, right) => compareNotesBy(searchSort.value, left, right))
-})
+const searchResults = computed(() => [...results.value].sort((left, right) => compareNotesBy(searchSort.value, left, right)))
 
 function folderName(folderId: Id | null): string {
   return findFolderName(props.folders, folderId)
 }
 
+/** 摘要已经是命中位置附近的一段，只去掉 Markdown 记号 */
 function searchExcerptFor(note: NotebookNote): string {
-  const content = note.content
+  return note.content
     .replace(/^#{1,6}\s+/gm, '')
-    .replace(/[>*_`#[\]()]/g, '')
     .replace(/\s+/g, ' ')
     .trim()
-  const keyword = searchKeyword.value.trim().toLowerCase()
-  const index = content.toLowerCase().indexOf(keyword)
-  if (index < 0) return content.slice(0, 96)
-  const start = Math.max(0, index - 32)
-  const end = Math.min(content.length, index + keyword.length + 64)
-  return `${start ? '...' : ''}${content.slice(start, end)}${end < content.length ? '...' : ''}`
+    .slice(0, 160)
 }
 
 function searchMatchCount(note: NotebookNote): number {
-  const text = `${note.title}\n${note.content}`.toLowerCase()
-  const keyword = searchKeyword.value.trim().toLowerCase()
-  if (!keyword) return 0
-  let count = 0
-  let index = text.indexOf(keyword)
-  while (index !== -1) {
-    count += 1
-    index = text.indexOf(keyword, index + keyword.length)
-  }
-  return count
+  return note.matchCount ?? 0
 }
 
 function highlightSearchText(value: string): string {
   const escapedValue = escapeHtml(value)
-  const keyword = searchKeyword.value.trim()
+  const keyword = searchTerm.value
   if (!keyword) return sanitizeHtml(escapedValue)
   const escapedKeyword = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   return sanitizeHtml(escapedValue.replace(new RegExp(`(${escapedKeyword})`, 'gi'), '<mark>$1</mark>'))

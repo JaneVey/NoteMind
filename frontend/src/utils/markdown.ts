@@ -24,13 +24,15 @@ const ALLOWED_TAGS = [
   'h1', 'h2', 'h3', 'p', 'br', 'hr',
   'strong', 'em', 's', 'code', 'pre',
   'span', 'blockquote', 'ul', 'ol', 'li',
-  'mark', 'u', 'a', 'img',
+  'mark', 'u', 'a', 'img', 'sup',
   'table', 'thead', 'tbody', 'tr', 'th', 'td',
+  'section',
 ]
 
 const ALLOWED_ATTR = [
   'class', 'contenteditable', 'href', 'target', 'rel', 'data-target', 'data-checked', 'data-note-target', 'title',
   'src', 'alt', 'width', 'data-embed', 'data-tex', 'data-anchor', 'role', 'aria-checked',
+  'id', 'data-footnote', 'data-footnote-id', 'data-block-id', 'data-tag',
 ]
 
 /** 清洗一段 HTML。全站所有 v-html 的输入都应经过它 */
@@ -45,16 +47,201 @@ export function escapeHtml(value: string): string {
 /**
  * 双链 chip：显示末段标题，完整目标放在 data-target。
  * 编辑回写时若只读 textContent，会把 `[[文件夹/标题]]` 丢成 `[[标题]]`。
+ *
+ * <p>`[[笔记|别名]]` 显示别名；`#` 后面是标题或块 id，单独存一份，
+ * 点击时先打开笔记再滚到锚点。
  */
-function wikilinkHtml(target: string): string {
-  const display = target.split('/').filter(Boolean).pop() ?? target
-  const safeTarget = target.replace(/"/g, '&quot;')
-  return `<span class="wikilink-chip" data-target="${safeTarget}" title="${safeTarget}" contenteditable="false">${display}</span>`
+function wikilinkHtml(target: string, alias?: string): string {
+  const hashIndex = target.indexOf('#')
+  const note = hashIndex >= 0 ? target.slice(0, hashIndex) : target
+  const anchor = hashIndex >= 0 ? target.slice(hashIndex + 1) : ''
+  const fallback = note.split('/').filter(Boolean).pop() || anchor || target
+  const display = alias?.trim() || fallback
+  const safeTarget = attrValue(target)
+  return `<span class="wikilink-chip" data-target="${safeTarget}" data-note-target="${attrValue(note)}"`
+    + ` data-anchor="${attrValue(anchor)}" title="${safeTarget}" contenteditable="false">${display}</span>`
 }
+
+export interface CommentSegment {
+  text: string
+  comment: boolean
+  from: number
+  to: number
+}
+
+/**
+ * 切分注释。`%%…%%` 与 `<!-- … -->` 都算注释；没写收尾时一直延续到文末。
+ *
+ * <p>行内码与围栏里的 `%%` / `<!--` 不算注释：HTML 示例里 `<!-- -->` 很常见，
+ * 被当成注释会整段变色。
+ */
+export function scanComments(value: string, startsOpen = false): CommentSegment[] {
+  const segments: CommentSegment[] = []
+  let comment = startsOpen
+  let inCode = false
+  let inFence = false
+  let start = 0
+  let index = 0
+
+  const cut = (end: number, nextComment: boolean): void => {
+    if (end > start) {
+      segments.push({ text: value.slice(start, end), comment, from: start, to: end })
+    }
+    start = end
+    comment = nextComment
+  }
+
+  // 第一行也可能是围栏
+  if (/^ {0,3}```/.test(value)) inFence = true
+
+  while (index < value.length) {
+    const char = value[index]
+
+    if (comment) {
+      if (char === '%' && value[index + 1] === '%') {
+        index += 2
+        cut(index, false)
+        continue
+      }
+      if (value.startsWith('-->', index)) {
+        index += 3
+        cut(index, false)
+        continue
+      }
+      index += 1
+      continue
+    }
+
+    if (char === '\n') {
+      inCode = false
+      index += 1
+      if (/^ {0,3}```/.test(value.slice(index))) inFence = !inFence
+      continue
+    }
+
+    if (char === '`') {
+      if (!inFence) inCode = !inCode
+      index += 1
+      continue
+    }
+
+    if (!inCode && !inFence) {
+      if (char === '%' && value[index + 1] === '%') {
+        cut(index, true)
+        index += 2
+        continue
+      }
+      if (value.startsWith('<!--', index)) {
+        cut(index, true)
+        index += 4
+        continue
+      }
+    }
+
+    index += 1
+  }
+
+  if (value.length > start) {
+    segments.push({ text: value.slice(start), comment, from: start, to: value.length })
+  }
+  return segments
+}
+
+/** 阅读模式：注释整段隐藏 */
+export function stripComments(value: string): string {
+  return scanComments(value)
+    .filter((segment) => !segment.comment)
+    .map((segment) => segment.text)
+    .join('')
+}
+
+/** 实时预览：注释换成占位符，渲染完再还原成灰色文本 */
+function maskComments(value: string, startsOpen: boolean): { masked: string; parts: string[] } {
+  const parts: string[] = []
+  let masked = ''
+  let cursor = 0
+  for (const segment of scanComments(value, startsOpen)) {
+    if (!segment.comment) continue
+    masked += value.slice(cursor, segment.from) + `\u0002${parts.length}\u0002`
+    parts.push(segment.text)
+    cursor = segment.to
+  }
+  masked += value.slice(cursor)
+  return { masked, parts }
+}
+
+export interface FootnoteContext {
+  /** 脚注 id → 显示序号，按正文第一次引用的先后排 */
+  numbers: Map<string, number>
+  /** 脚注 id → 定义内容 */
+  defs: Map<string, string>
+}
+
+const FOOTNOTE_DEF_LINE = /^\[\^([^\]\s]+)\]:[ \t]*(.*)$/
+
+/**
+ * 统计脚注。
+ *
+ * <p>数字 id 直接用 id 当显示序号：源码里写 `[^2]` 就显示 2，读和写对得上。
+ * 非数字 id 按首次引用的先后接在最大的数字序号后面；没被引用的定义再补在后面。
+ */
+export function collectFootnotes(value: string): FootnoteContext {
+  // 代码块和注释里的 [^x] 不是脚注，先去掉再统计
+  const plain = stripComments(value).replace(/```[\s\S]*?```/g, '')
+
+  const defs = new Map<string, string>()
+  for (const line of plain.split('\n')) {
+    const match = line.match(FOOTNOTE_DEF_LINE)
+    if (match && !defs.has(match[1])) defs.set(match[1], match[2])
+  }
+
+  const numbers = new Map<string, number>()
+  let next = 1
+  defs.forEach((_text, id) => {
+    const numeric = Number.parseInt(id, 10)
+    if (String(numeric) === id && numeric > 0) {
+      numbers.set(id, numeric)
+      next = Math.max(next, numeric + 1)
+    }
+  })
+
+  const body = plain.replace(/^\[\^[^\]\s]+\]:.*$/gm, '')
+  body.replace(/\[\^([^\]\s]+)\]/g, (_match, id: string) => {
+    // 没有定义的引用保持原样，不能凭空编号
+    if (defs.has(id) && !numbers.has(id)) numbers.set(id, next++)
+    return ''
+  })
+  defs.forEach((_text, id) => {
+    if (!numbers.has(id)) numbers.set(id, next++)
+  })
+  return { numbers, defs }
+}
+
+function footnoteRefHtml(id: string, footnotes: FootnoteContext): string | null {
+  const number = footnotes.numbers.get(id)
+  if (!number) return null
+  const safeId = attrValue(id)
+  return `<sup class="footnote-ref" data-footnote="${safeId}"><a href="${attrValue(`#fn-${id}`)}">${number}</a></sup>`
+}
+
+/** 行内标签画成 chip；点击后按标签去搜索面板过滤 */
+function tagChipHtml(tag: string): string {
+  return `<span class="tag-chip" data-tag="${attrValue(tag)}">#${tag}</span>`
+}
+
+/**
+ * `#标签` 的边界：行首或空白/常见标点之后。
+ *
+ * <p>不能把 `"` 当边界：链接的 `href="#锚点"` 也长这样，会被误认成标签。
+ * 也不能把 `;` 当边界：转义实体（`&amp;`）刚好以它结尾。
+ */
+const TAG_PATTERN = /(^|[\s（(【\[,，。！？、])#([\p{L}\p{N}_\-\/]+)/gu
 
 function isExternalUrl(value: string): boolean {
   return /^https?:\/\//i.test(value.trim())
 }
+
+type ImageResolver = (name: string) => string | null
 
 /**
  * 名字 → 图片地址的解析器，由图片 store 在初始化时注册。
@@ -62,11 +249,17 @@ function isExternalUrl(value: string): boolean {
  * <p>`![[文件名]]` 里的名字能不能解析出地址，取决于用户资产清单里有没有这张图，
  * 所以渲染层不自己拼 URL，而是问解析器要。返回 null 一律按「找不到」渲染。
  * 用注册回调而不是直接 import store，是为了避免工具层反向依赖状态层。
+ *
+ * <p>开发时本模块会被热更新重新执行，模块级变量随之清空，而 store 实例还活着，
+ * 不会重新注册 —— 表现就是清单里有图、正文却全变成「找不到」。
+ * 存进 `hot.data` 才能在热更新后沿用上一份注册。
  */
-let imageResolver: ((name: string) => string | null) | null = null
+const hot = import.meta.hot
+let imageResolver: ImageResolver | null = hot?.data?.imageResolver ?? null
 
-export function setImageResolver(resolver: ((name: string) => string | null) | null): void {
+export function setImageResolver(resolver: ImageResolver | null): void {
   imageResolver = resolver
+  if (hot) hot.data.imageResolver = resolver
 }
 
 /** 解析图片地址；没有注册解析器或名字不在清单里都返回 null */
@@ -115,9 +308,15 @@ function autoLinkHtml(url: string): string {
   return `<a href="${attrValue(url)}" target="_blank" rel="noopener" class="external-link" contenteditable="false">${url}</a>`
 }
 
-/** 属性值只需要防住双引号：其余字符在进入这里之前已经过 escapeHtml */
+/**
+ * 属性值只需要防住双引号：其余字符在进入这里之前已经过 escapeHtml。
+ *
+ * <p>`#` 额外编码成实体：标签规则最后的兜底扫描靠 `#` 认标签，
+ * 不编码的话 `title="笔记 #标签"` 这种属性值会被插入一个 `<span>`，把标签结构劈开。
+ * 浏览器解析属性时会还原成 `#`，不影响取值。
+ */
 function attrValue(value: string): string {
-  return value.replace(/"/g, '&quot;')
+  return value.replace(/"/g, '&quot;').replace(/#/g, '&#35;')
 }
 
 /**
@@ -131,27 +330,51 @@ function withSafeInlineTags(html: string): string {
   return html
     .replace(/&lt;(\/?)u&gt;/gi, '<$1u>')
     .replace(/&lt;(\/?)mark&gt;/gi, '<$1mark>')
+    // 表格格子里用 <br> 表示格内换行；不还原的话阅读模式会显示成字面 <br>
+    .replace(/&lt;br\s*\/?&gt;/gi, '<br>')
     .replace(/&lt;span class="((?:pc|hc)-[0-9a-f]{6})"&gt;/gi, '<span class="$1">')
     .replace(/&lt;\/span&gt;/gi, '</span>')
 }
 
-/** 行内标记：双链、高亮、图片、链接、粗体、删除线、行内码、斜体 */
-function buildInline(value: string): string {
-  return withSafeInlineTags(escapeHtml(value))
+/**
+ * 行内标记的统一实现，输入是**已转义**的文本。
+ *
+ * <p>行内码先摘出来占位：反引号里的 `#`、`==`、`**` 都是普通字符，
+ * 不摘的话 `#include` 会被当成标签。
+ */
+function renderInlineSource(html: string, footnotes?: FootnoteContext): string {
+  const codes: string[] = []
+  let out = html.replace(/`([^`\n]*)`/g, (_match, code: string) => {
+    codes.push(`<code>${code}</code>`)
+    return `\u0001${codes.length - 1}\u0001`
+  })
+
+  out = out
     .replace(/!\[\[([^\[\]|\n]+?)(?:\|(\d+))?\]\]/g, (_match, target: string, width?: string) => {
       const name = target.trim()
       return IMAGE_FILE.test(name) ? imageEmbedHtml(name, width) : wikilinkHtml(name)
     })
-    .replace(/\[\[(.*?)\]\]/g, (_match, target: string) => wikilinkHtml(target))
+    .replace(/\[\[([^\[\]|\n]+?)(?:\|([^\[\]\n]*))?\]\]/g, (_match, target: string, alias?: string) => wikilinkHtml(target.trim(), alias))
+    .replace(/\[\^([^\]\s]+)\]/g, (match, id: string) => (footnotes ? footnoteRefHtml(id, footnotes) : null) ?? match)
     // 图片要排在链接前面，否则 ![alt](url) 会先被链接规则吃掉，留下一个多余的感叹号
     .replace(/!\[(.*?)\]\((.*?)\)/g, (_match, alt: string, url: string) => `<img src="${attrValue(url)}" alt="${attrValue(alt)}">`)
     .replace(/\[(.*?)\]\((.*?)\)/g, (_match, text: string, url: string) => linkHtml(text, url))
     .replace(/&lt;((?:https?|mailto):[^\s<>]+)&gt;/g, (_match, url: string) => autoLinkHtml(url))
     .replace(/==(.*?)==/g, '<mark>$1</mark>')
+    // 三星号先处理，否则会被 ** 截成半边
+    .replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>')
     .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
     .replace(/~~(.*?)~~/g, '<s>$1</s>')
-    .replace(/`(.*?)`/g, '<code>$1</code>')
     .replace(/\*(.*?)\*/g, '<em>$1</em>')
+    .replace(TAG_PATTERN, (_match, prefix: string, tag: string) =>
+      (/\p{L}/u.test(tag) ? prefix + tagChipHtml(tag) : `${prefix}#${tag}`))
+
+  return out.replace(/\u0001(\d+)\u0001/g, (_match, index: string) => codes[Number(index)])
+}
+
+/** 行内标记（原文入口） */
+function buildInline(value: string, footnotes?: FootnoteContext): string {
+  return renderInlineSource(withSafeInlineTags(escapeHtml(value)), footnotes)
 }
 
 export function renderInlineMarkdown(value: string): string {
@@ -176,13 +399,26 @@ export function taskBoxHtml(checked: boolean): string {
  */
 function renderTable(rows: string[], format: (cell: string) => string): string | null {
   if (rows.length < 2) return null
+  // `\|` 是格子里转义过的竖线，不能当分隔符
   const split = (line: string): string[] =>
-    line.replace(/^\||\|$/g, '').split('|').map((cell) => cell.trim())
-  if (!split(rows[1]).every((cell) => /^:?-{2,}:?$/.test(cell))) return null
+    line.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map((cell) => cell.trim().replace(/\\\|/g, '|'))
+  const separator = split(rows[1])
+  if (!separator.every((cell) => /^:?-{2,}:?$/.test(cell))) return null
 
-  const header = split(rows[0]).map((cell) => `<th>${format(cell) || '&nbsp;'}</th>`).join('')
+  // 对齐只看分隔行：`:---:` 居中、`---:` 右对齐，`:---` 本来就是默认左对齐
+  const alignClasses = separator.map((cell) => {
+    if (cell.startsWith(':') && cell.endsWith(':')) return ' class="ta-center"'
+    if (cell.endsWith(':')) return ' class="ta-right"'
+    return ''
+  })
+
+  const header = split(rows[0])
+    .map((cell, index) => `<th${alignClasses[index] ?? ''}>${format(cell) || '&nbsp;'}</th>`)
+    .join('')
   const body = rows.slice(2)
-    .map((row) => `<tr>${split(row).map((cell) => `<td>${format(cell) || '&nbsp;'}</td>`).join('')}</tr>`)
+    .map((row) => `<tr>${split(row)
+      .map((cell, index) => `<td${alignClasses[index] ?? ''}>${format(cell) || '&nbsp;'}</td>`)
+      .join('')}</tr>`)
     .join('')
   return `<table><thead><tr>${header}</tr></thead><tbody>${body}</tbody></table>`
 }
@@ -255,20 +491,39 @@ export function highlightCode(root: HTMLElement | null): void {
   })
 }
 
-/** 富文本编辑器用：标题 / 待办 / 无序列表 / 有序列表 / 引用 / 表格 / 段落 */
-export function renderRichHtml(value: string): string {
-  const lines = value.split('\n')
+/** 实时预览用：标题 / 待办 / 无序列表 / 有序列表 / 引用 / 表格 / 段落 */
+export function renderRichHtml(value: string, footnotes?: FootnoteContext, startsInComment = false): string {
+  const { masked, parts } = maskComments(value, startsInComment)
+  let source = masked
+  let blockId = ''
+  const idMatch = source.match(/(?:^|\n)([^\n]*?)[ \t]\^([\w-]+)[ \t]*$/)
+  if (idMatch) {
+    blockId = idMatch[2]
+    source = source.slice(0, idMatch.index) + idMatch[1]
+  }
+
+  const lines = source.split('\n')
   const blocks: string[] = []
   let index = 0
+  let paragraph: string[] = []
+
+  // 连续几行普通文本属于同一段，行间用 <br>；每行各成一个 <p> 会让行距大得离谱
+  const flushParagraph = (): void => {
+    if (!paragraph.length) return
+    blocks.push(`<p>${paragraph.map((line) => buildInline(line, footnotes)).join('<br>')}</p>`)
+    paragraph = []
+  }
 
   while (index < lines.length) {
     const line = lines[index]
     if (!line.trim()) {
+      flushParagraph()
       index += 1
       continue
     }
     const fence = line.match(/^```(\w*)\s*$/)
     if (fence) {
+      flushParagraph()
       const code: string[] = []
       index += 1
       while (index < lines.length && !/^```\s*$/.test(lines[index])) {
@@ -284,35 +539,39 @@ export function renderRichHtml(value: string): string {
     }
     const heading = line.match(/^(#{1,3})\s+(.*)$/)
     if (heading) {
+      flushParagraph()
       const level = heading[1].length
-      blocks.push(`<h${level}>${buildInline(heading[2])}</h${level}>`)
+      blocks.push(`<h${level}>${buildInline(heading[2], footnotes)}</h${level}>`)
       index += 1
       continue
     }
     if (/^\|.*\|$/.test(line)) {
+      flushParagraph()
       const rows: string[] = []
       while (index < lines.length && /^\|.*\|$/.test(lines[index].trim())) {
         rows.push(lines[index].trim())
         index += 1
       }
-      const table = renderTable(rows, buildInline)
+      const table = renderTable(rows, (cell) => buildInline(cell, footnotes))
       if (table) blocks.push(table)
-      else rows.forEach((row) => blocks.push(`<p>${buildInline(row)}</p>`))
+      else rows.forEach((row) => blocks.push(`<p>${buildInline(row, footnotes)}</p>`))
       continue
     }
     if (/^(-\s*){3,}$/.test(line.trim()) || /^(\*\s*){3,}$/.test(line.trim())) {
+      flushParagraph()
       blocks.push('<hr>')
       index += 1
       continue
     }
     if (line.startsWith('- ')) {
+      flushParagraph()
       // 待办要排在普通无序列表前面：- [ ] 也满足 `- ` 的前缀
       if (/^- \[[ xX]\]/.test(line)) {
         const items: string[] = []
         while (index < lines.length && /^- \[[ xX]\]/.test(lines[index])) {
           const match = lines[index].match(/^- \[([ xX])\]\s?(.*)$/)
           if (!match) break
-          items.push(`<li class="task">${taskBoxHtml(match[1].toLowerCase() === 'x')} ${buildInline(match[2])}</li>`)
+          items.push(`<li class="task">${taskBoxHtml(match[1].toLowerCase() === 'x')} ${buildInline(match[2], footnotes)}</li>`)
           index += 1
         }
         blocks.push(`<ul class="task-list">${items.join('')}</ul>`)
@@ -320,35 +579,45 @@ export function renderRichHtml(value: string): string {
       }
       const items: string[] = []
       while (index < lines.length && lines[index].startsWith('- ')) {
-        items.push(`<li>${buildInline(lines[index].slice(2))}</li>`)
+        items.push(`<li>${buildInline(lines[index].slice(2), footnotes)}</li>`)
         index += 1
       }
       blocks.push(`<ul>${items.join('')}</ul>`)
       continue
     }
     if (/^\d+\.\s/.test(line)) {
+      flushParagraph()
       const items: string[] = []
       while (index < lines.length && /^\d+\.\s/.test(lines[index])) {
-        items.push(`<li>${buildInline(lines[index].replace(/^\d+\.\s/, ''))}</li>`)
+        items.push(`<li>${buildInline(lines[index].replace(/^\d+\.\s/, ''), footnotes)}</li>`)
         index += 1
       }
       blocks.push(`<ol>${items.join('')}</ol>`)
       continue
     }
     if (line.startsWith('> ')) {
+      flushParagraph()
       // 连续多行引用合成一个 blockquote，否则每行各有一段竖线、上下断开
       const parts: string[] = []
       while (index < lines.length && lines[index].startsWith('> ')) {
-        parts.push(buildInline(lines[index].slice(2)))
+        parts.push(buildInline(lines[index].slice(2), footnotes))
         index += 1
       }
       blocks.push(`<blockquote>${parts.join('<br>')}</blockquote>`)
       continue
     }
-    blocks.push(`<p>${buildInline(line)}</p>`)
+    paragraph.push(line)
     index += 1
   }
-  return sanitizeHtml(blocks.join(''))
+  flushParagraph()
+
+  if (blockId && blocks.length) {
+    const last = blocks.length - 1
+    blocks[last] = blocks[last].replace(/^<([a-z0-9]+)/, `<$1 data-block-id="${attrValue(blockId)}"`)
+  }
+  const html = blocks.join('').replace(/\u0002(\d+)\u0002/g, (_match, index: string) =>
+    `<span class="md-comment">${escapeHtml(parts[Number(index)])}</span>`)
+  return sanitizeHtml(html)
 }
 
 /** 阅读模式用：相对上面的版本更宽松，列表项直接产出裸 li */
@@ -358,17 +627,33 @@ export function renderMarkdown(value: string): string {
   // 按 ``` 切分：偶数段是正文，奇数段是代码块。代码块内不再做任何行内替换，
   // 否则代码里的 `*`、`_` 会被当成强调标记破坏掉。
   const segments = value.split('```')
-  const html = segments
+  // 注释与脚注只在正文段里生效，代码块保持原样
+  const cleaned = segments.map((segment, index) => (index % 2 === 1 ? segment : stripComments(segment)))
+  const footnotes = collectFootnotes(cleaned.filter((_segment, index) => index % 2 === 0).join('\n'))
+
+  const html = cleaned
     .map((segment, index) => {
       if (index % 2 === 1) return renderCodeBlock(segment)
+      // 定义行已经收进脚注区，正文里删掉
+      const body = segment.replace(/^\[\^[^\]\s]+\]:.*$/gm, '')
       // 正文段里再按 $$ 切：奇数段是块级公式，交给 KaTeX 后处理
-      return segment
+      return body
         .split('$$')
-        .map((part, partIndex) => (partIndex % 2 === 1 ? mathBlockHtml(part) : renderTextBlock(part)))
+        .map((part, partIndex) => (partIndex % 2 === 1 ? mathBlockHtml(part) : renderTextBlock(part, footnotes)))
         .join('')
     })
     .join('')
-  return sanitizeHtml(html)
+  return sanitizeHtml(html + footnoteSectionHtml(footnotes))
+}
+
+function footnoteSectionHtml(footnotes: FootnoteContext): string {
+  if (!footnotes.defs.size) return ''
+  const items = Array.from(footnotes.numbers.entries())
+    .sort((left, right) => left[1] - right[1])
+    .filter(([id]) => footnotes.defs.has(id))
+    .map(([id]) => `<li id="fn-${attrValue(id)}">${buildInline(footnotes.defs.get(id) ?? '', footnotes)}</li>`)
+  if (!items.length) return ''
+  return `<section class="footnote-section"><hr><ol>${items.join('')}</ol></section>`
 }
 
 /** 块级公式只留一个占位节点，KaTeX 在 DOM 落地后再填；用 p 是因为 div 不在白名单里 */
@@ -385,12 +670,14 @@ function renderCodeBlock(segment: string): string {
   return `<pre><code${classAttr}>${escapeHtml(code)}</code></pre>`
 }
 
-function renderTextBlock(value: string): string {
+function renderTextBlock(value: string, footnotes?: FootnoteContext): string {
+  const format = (text: string): string => inline(text, footnotes)
   const lines = escapeHtml(value).trim().split('\n')
   if (lines.length === 1 && !lines[0]) return ''
 
   const html: string[] = []
   let paragraph: string[] = []
+  let paragraphId = ''
   let bullets: string[] | null = null
   let numbers: string[] | null = null
   let tasks: { checked: boolean; text: string }[] | null = null
@@ -399,26 +686,28 @@ function renderTextBlock(value: string): string {
 
   const flushParagraph = (): void => {
     if (paragraph.length) {
-      html.push(`<p>${paragraph.map(inline).join('<br>')}</p>`)
+      const attr = paragraphId ? ` data-block-id="${attrValue(paragraphId)}"` : ''
+      html.push(`<p${attr}>${paragraph.map(format).join('<br>')}</p>`)
       paragraph = []
     }
+    paragraphId = ''
   }
   const flushBullets = (): void => {
     if (bullets) {
-      html.push(`<ul>${bullets.map((item) => `<li>${inline(item)}</li>`).join('')}</ul>`)
+      html.push(`<ul>${bullets.map((item) => `<li>${format(item)}</li>`).join('')}</ul>`)
       bullets = null
     }
   }
   const flushNumbers = (): void => {
     if (numbers) {
-      html.push(`<ol>${numbers.map((item) => `<li>${inline(item)}</li>`).join('')}</ol>`)
+      html.push(`<ol>${numbers.map((item) => `<li>${format(item)}</li>`).join('')}</ol>`)
       numbers = null
     }
   }
   const flushTasks = (): void => {
     if (tasks) {
       html.push(`<ul class="task-list">${tasks
-        .map((task) => `<li class="task">${taskBoxHtml(task.checked)} ${inline(task.text)}</li>`)
+        .map((task) => `<li class="task">${taskBoxHtml(task.checked)} ${format(task.text)}</li>`)
         .join('')}</ul>`)
       tasks = null
     }
@@ -427,18 +716,25 @@ function renderTextBlock(value: string): string {
     if (!tableRows) return
     const rows = tableRows
     tableRows = null
-    const table = renderTable(rows, inline)
+    const table = renderTable(rows, format)
     if (table) html.push(table)
-    else rows.forEach((row) => html.push(`<p>${inline(row)}</p>`))
+    else rows.forEach((row) => html.push(`<p>${format(row)}</p>`))
   }
   const flushQuotes = (): void => {
     if (!quotes) return
-    html.push(`<blockquote>${quotes.map(inline).join('<br>')}</blockquote>`)
+    html.push(`<blockquote>${quotes.map(format).join('<br>')}</blockquote>`)
     quotes = null
   }
 
   for (const rawLine of lines) {
-    const line = rawLine.trim()
+    let line = rawLine.trim()
+    let lineBlockId = ''
+    // 行尾的 ^id 是块锚点，不显示；挂到这一行产出的元素上
+    const idTail = line.match(/^(.*?)[ \t]\^([\w-]+)$/)
+    if (idTail) {
+      line = idTail[1].trimEnd()
+      lineBlockId = idTail[2]
+    }
     if (line && /^\|.*\|$/.test(line)) {
       flushParagraph()
       flushBullets()
@@ -493,7 +789,8 @@ function renderTextBlock(value: string): string {
       flushNumbers()
       flushTasks()
       const level = heading[1].length
-      html.push(`<h${level}>${inline(heading[2])}</h${level}>`)
+      const attr = lineBlockId ? ` data-block-id="${attrValue(lineBlockId)}"` : ''
+      html.push(`<h${level}${attr}>${format(heading[2])}</h${level}>`)
       continue
     }
 
@@ -520,6 +817,7 @@ function renderTextBlock(value: string): string {
     flushNumbers()
     flushTasks()
     paragraph.push(line)
+    if (lineBlockId) paragraphId = lineBlockId
   }
 
   flushParagraph()
@@ -532,18 +830,6 @@ function renderTextBlock(value: string): string {
 }
 
 /** 行内标记。文本已经过 escapeHtml */
-function inline(text: string): string {
-  return withSafeInlineTags(text)
-    .replace(/!\[\[([^\[\]|\n]+?)(?:\|(\d+))?\]\]/g, (_match, target: string, width?: string) => {
-      const name = target.trim()
-      return IMAGE_FILE.test(name) ? imageEmbedHtml(name, width) : wikilinkHtml(name)
-    })
-    .replace(/\[\[(.*?)\]\]/g, (_match, target: string) => wikilinkHtml(target))
-    .replace(/!\[(.*?)\]\((.*?)\)/g, (_match, alt: string, url: string) => `<img src="${attrValue(url)}" alt="${attrValue(alt)}">`)
-    .replace(/\[(.*?)\]\((.*?)\)/g, (_match, text2: string, url: string) => linkHtml(text2, url))
-    .replace(/&lt;((?:https?|mailto):[^\s<>]+)&gt;/g, (_match, url: string) => autoLinkHtml(url))
-    .replace(/==(.*?)==/g, '<mark>$1</mark>')
-    .replace(/`(.*?)`/g, '<code>$1</code>')
-    .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
-    .replace(/\*(.*?)\*/g, '<em>$1</em>')
+function inline(text: string, footnotes?: FootnoteContext): string {
+  return renderInlineSource(withSafeInlineTags(text), footnotes)
 }

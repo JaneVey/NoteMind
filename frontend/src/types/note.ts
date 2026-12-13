@@ -59,6 +59,8 @@ export interface NoteListItem {
   folderId: Id | null
   title: string
   excerpt: string | null
+  /** 关键词命中次数；列表接口不带关键词时为 0 */
+  matchCount?: number
   wordCount: number
   pinned: boolean
   createdAt: IsoDateTime

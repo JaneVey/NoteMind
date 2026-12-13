@@ -4,6 +4,7 @@
     :class="isSidePanelResizing || isRightPanelResizing ? 'select-none' : ''"
   >
     <NotebookSidebar
+      ref="sidebarRef"
       v-model:visible="sidePanelVisible"
       :width="sidePanelWidth"
       :notes="navNotes"
@@ -60,6 +61,7 @@
         @commit-title="commitTitle"
         @title-invalid="toast.error($event)"
         @open-note-link="openNoteByTitle"
+        @search-tag="openTagSearch"
         @change="touchActiveNote"
       />
     </div>
@@ -258,6 +260,13 @@ const authStore = useAuthStore()
 const noteStore = useNoteStore()
 const route = useRoute()
 const noteEditorRef = ref<InstanceType<typeof NoteEditor> | null>(null)
+const sidebarRef = ref<InstanceType<typeof NotebookSidebar> | null>(null)
+
+/** 点正文里的 #标签：打开侧栏搜索并预填标签 */
+function openTagSearch(tag: string): void {
+  sidebarRef.value?.openSearch(`tag:#${tag}`)
+  if (!sidePanelVisible.value) sidePanelVisible.value = true
+}
 
 /** 从其他页面跳转过来时带 noteId，直接打开那篇笔记（「在笔记中打开」用） */
 async function openNoteFromQuery(): Promise<boolean> {
@@ -469,12 +478,27 @@ async function createNoteWithTitle(title: string): Promise<void> {
 
 /** 正文里点内部链接：按标题找笔记，找不到就在根目录建一个同名空笔记 */
 async function openNoteByTitle(raw: string): Promise<void> {
-  const title = raw.split('/').filter(Boolean).pop()?.trim() ?? ''
+  const hashIndex = raw.indexOf('#')
+  const notePart = hashIndex >= 0 ? raw.slice(0, hashIndex) : raw
+  const anchor = hashIndex >= 0 ? raw.slice(hashIndex + 1) : ''
+
+  // 没写笔记名只有 `#标题`：就在当前这篇里跳
+  if (!notePart.trim()) {
+    if (anchor) noteEditorRef.value?.scrollToAnchor(anchor)
+    return
+  }
+
+  const title = notePart.split('/').filter(Boolean).pop()?.trim() ?? ''
   if (!title) return
 
   const existing = noteStore.notes.find((note) => note.title === title)
   if (existing) {
     await selectNote(existing.id)
+    if (anchor) {
+      await nextTick()
+      // 再等一帧：编辑区按 noteId 重新挂载，滚动目标要等它渲染完才存在
+      requestAnimationFrame(() => noteEditorRef.value?.scrollToAnchor(anchor))
+    }
     return
   }
   if (noteStore.currentNotebookId === null) {

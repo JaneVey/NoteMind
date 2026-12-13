@@ -154,8 +154,9 @@
 
       <NotebookSearchPanel
         v-else-if="sideTab === 'search'"
-        :notes="notes"
+        :notebook-id="currentNotebookId"
         :folders="folders"
+        :seed="searchSeed"
         @open-search-result="emit('open-search-result', $event)"
       />
 
@@ -262,6 +263,16 @@ const emit = defineEmits<{
 }>()
 
 const sideTab = ref<SideTab>('folders')
+/** 从正文点标签进来时的预填关键词；nonce 保证同一个标签连点两次也会生效 */
+const searchSeed = ref<{ query: string; nonce: number } | null>(null)
+let searchSeedNonce = 0
+
+/** 打开搜索面板并预填关键词；由页面容器在点 #标签 时调用 */
+function openSearch(query: string): void {
+  sideTab.value = 'search'
+  searchSeedNonce += 1
+  searchSeed.value = { query, nonce: searchSeedNonce }
+}
 const collapsedFolders = ref<Id[]>([])
 const sortOption = ref<SortOption>('titleAsc')
 const recentFolderFilter = ref<'all' | Id>('all')
@@ -391,6 +402,8 @@ function selectRecentSortOption(option: SortOption): void {
   recentSortOption.value = option
   closeRecentSortMenu()
 }
+
+defineExpose({ openSearch })
 </script>
 
 <style scoped>

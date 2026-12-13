@@ -4,14 +4,23 @@
 
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { EditorState } from '@codemirror/state'
-import { autocompletion, type CompletionContext, type CompletionResult } from '@codemirror/autocomplete'
+import { EditorState, StateEffect, StateField, type Text } from '@codemirror/state'
 import {
+  autocompletion,
+  completionStatus,
+  startCompletion,
+  type Completion,
+  type CompletionContext,
+  type CompletionResult,
+} from '@codemirror/autocomplete'
+import {
+  Decoration,
   EditorView,
   drawSelection,
   dropCursor,
   keymap,
   placeholder,
+  type DecorationSet,
   type ViewUpdate,
 } from '@codemirror/view'
 import {
@@ -27,7 +36,6 @@ import {
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { tags } from '@lezer/highlight'
-import { openSearchPanel, search, searchKeymap } from '@codemirror/search'
 import { useToast } from '@/composables/useToast'
 import { useImageStore } from '@/stores/imageStore'
 import { isValidTable, parseBlocks } from '@/utils/markdownBlocks'
@@ -47,6 +55,8 @@ import { fenceLineDecorations, livePreview, refreshPreview } from './livePreview
 const props = defineProps<{
   modelValue: string
   linkCandidates?: LinkCandidate[]
+  /** 当前笔记标题：`[[标题#` 时用来判断是不是指向本篇 */
+  noteTitle?: string
 }>()
 
 const emit = defineEmits<{
@@ -54,6 +64,8 @@ const emit = defineEmits<{
   change: []
   'update:formatState': [state: EditorFormatState]
   'open-note-link': [target: string]
+  /** 点了正文里的 #标签，页面据此打开搜索 */
+  'search-tag': [tag: string]
   /** 光标是否落在表格格子里；为 true 时工具栏要禁掉"插入" */
   'cell-editing': [editing: boolean]
 }>()
@@ -90,43 +102,227 @@ const editorTheme = EditorView.theme({
   '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, ::selection': {
     backgroundColor: '#d6efe3 !important',
   },
-  '.cm-searchMatch': { backgroundColor: '#fff3b0', outline: '1px solid #f0d264' },
-  '.cm-searchMatch-selected': { backgroundColor: '#ffd54f' },
-  '.cm-panels': { backgroundColor: '#fafafa' },
-  '.cm-panels.cm-panels-top': { borderBottom: '1px solid #e4e4e7', borderTop: 'none' },
-  '.cm-textfield': { border: '1px solid #e4e4e7', borderRadius: '6px', padding: '4px 8px', fontSize: '13px' },
-  '.cm-button': {
-    border: '1px solid #e4e4e7',
-    borderRadius: '6px',
-    backgroundColor: '#ffffff',
-    backgroundImage: 'none',
-    padding: '4px 10px',
-    fontSize: '13px',
-    color: '#3f3f46',
-  },
 }, { dark: false })
+
+/**
+ * 收起补全时替换掉光标后面已有的收尾符号。
+ *
+ * <p>不能用结果里的 `to` 去扩范围：CodeMirror 拿 `from..to` 当过滤词，
+ * 扩到 `]]` 后面会让标签匹配失败、列表直接不出现。放到 apply 里改文档。
+ */
+function applyLinkCompletion(view: EditorView, name: string, from: number, to: number): void {
+  const line = view.state.doc.lineAt(to)
+  const rest = view.state.sliceDoc(to, line.to)
+  const close = rest.indexOf(']]')
+  if (close < 0) {
+    const insert = `${name}]]`
+    view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + insert.length } })
+    return
+  }
+  // 已经有闭合：只替换到竖线（或闭合）之前，]] 和别名 / 宽度原样保留
+  const pipe = rest.slice(0, close).indexOf('|')
+  const end = pipe >= 0 ? to + pipe : to + close
+  view.dispatch({ changes: { from, to: end, insert: name }, selection: { anchor: from + name.length } })
+}
+
+/** `[[#` 之后补当前文档里的标题 */
+function headingCompletion(context: CompletionContext, from: number): CompletionResult | null {
+  const headings: string[] = []
+  for (const line of context.state.doc.toString().split('\n')) {
+    const match = line.match(/^\s{0,3}#{1,6}\s+(.*?)\s*$/)
+    if (!match) continue
+    const text = match[1].trim()
+    if (text && !headings.includes(text)) headings.push(text)
+  }
+  if (!headings.length) return null
+  const options: Completion[] = headings.map((text) => ({
+    label: text,
+    detail: '标题',
+    apply: (view: EditorView, _completion: Completion, start: number, end: number) =>
+      applyLinkCompletion(view, text, start, end),
+  }))
+  return { from, options, filter: true }
+}
 
 /** `[[` 补笔记、`![[` 补图片；选中即补上收尾的 `]]` */
 function wikiCompletion(context: CompletionContext): CompletionResult | null {
+  // `[^` 是脚注：列出已有的定义，再给一个「新建」
+  const footnote = context.matchBefore(/\[\^[^\]\s]*/)
+  if (footnote) return footnoteCompletion(context, footnote)
+
   // 先判 `![[`：它也满足 `[[` 的模式，顺序反了会把 `!` 留在原地
   const embed = context.matchBefore(/!\[\[[^\[\]\n]*/)
   if (embed) {
     const options = imageStore.images.map((image) => ({
       label: image.name,
       detail: '图片',
-      apply: `${image.name}]]`,
+      apply: (view: EditorView, _completion: Completion, from: number, to: number) =>
+        applyLinkCompletion(view, image.name, from, to),
     }))
     return { from: embed.from + 3, options, filter: true }
   }
 
   const before = context.matchBefore(/\[\[[^\]\n]*/)
   if (!before) return null
+  const typed = context.state.sliceDoc(before.from + 2, before.to)
+
+  // 打出 `#` 之后改成补当前笔记的标题；别的笔记的标题拿不到，直接不补
+  const hashIndex = typed.indexOf('#')
+  if (hashIndex >= 0) {
+    const notePart = typed.slice(0, hashIndex).trim()
+    if (notePart && notePart !== (props.noteTitle ?? '').trim()) return null
+    return headingCompletion(context, before.from + 2 + hashIndex + 1)
+  }
+
+  // 光标已经在 `|` 后面写别名了，不再补笔记名
+  if (typed.includes('|')) return null
   const options = (props.linkCandidates ?? []).map((candidate) => ({
     label: candidate.title,
-    detail: candidate.path || undefined,
-    apply: `${candidate.title}]]`,
+    // 没有文件夹路径时标成「笔记」，和 `[[#` 的「标题」候选区分开
+    detail: candidate.path || '笔记',
+    apply: (view: EditorView, _completion: Completion, from: number, to: number) =>
+      applyLinkCompletion(view, candidate.title, from, to),
   }))
   return { from: before.from + 2, options, filter: true }
+}
+
+/** 下一个可用的脚注序号：扫描全文所有 `[^x]`，取数字最大值加一 */
+function nextFootnoteId(text: string): string {
+  let max = 0
+  text.replace(/\[\^([^\]\s]+)\]/g, (_match, id: string) => {
+    const value = Number.parseInt(id, 10)
+    if (Number.isFinite(value)) max = Math.max(max, value)
+    return ''
+  })
+  return String(max + 1)
+}
+
+/** 脚注补齐时吃掉光标后面已有的 `]`（或半截 id） */
+function footnoteEnd(doc: Text, pos: number): number {
+  const line = doc.lineAt(pos)
+  const rest = doc.sliceString(pos, line.to)
+  const stop = rest.search(/[\]\s\[]/)
+  return stop >= 0 && rest[stop] === ']' ? pos + stop + 1 : pos
+}
+
+function applyFootnoteReference(view: EditorView, from: number, to: number, id: string): void {
+  const end = footnoteEnd(view.state.doc, to)
+  const insert = `[^${id}]`
+  view.dispatch({
+    changes: { from, to: end, insert },
+    selection: { anchor: from + insert.length },
+  })
+}
+
+/**
+ * 新建脚注：光标处补上引用，文末追加定义并把光标移过去。
+ *
+ * <p>光标正好在文末时两个改动会接在同一点上，CodeMirror 不允许重叠，
+ * 所以那一支合并成一次替换。
+ */
+function insertNewFootnote(view: EditorView, from: number, to: number, id: string): void {
+  const reference = `[^${id}]`
+  const doc = view.state.doc
+  const end = footnoteEnd(doc, to)
+  const text = doc.toString()
+  const separator = text.endsWith('\n\n') ? '' : text.endsWith('\n') ? '\n' : '\n\n'
+  const definition = `${separator}[^${id}]: `
+
+  if (end >= doc.length) {
+    view.dispatch({
+      changes: { from, to: end, insert: reference + definition },
+      selection: { anchor: from + reference.length + definition.length },
+    })
+    return
+  }
+
+  view.dispatch({
+    changes: [
+      { from, to: end, insert: reference },
+      { from: doc.length, insert: definition },
+    ],
+  })
+  const anchor = view.state.doc.length
+  view.dispatch({
+    selection: { anchor },
+    effects: EditorView.scrollIntoView(anchor, { y: 'nearest' }),
+  })
+}
+
+/** 脚注补全：先给「新建」，再列已有的定义 */
+function footnoteCompletion(
+  context: CompletionContext,
+  match: { from: number; to: number },
+): CompletionResult {
+  const doc = context.state.doc.toString()
+  const definitions: { id: string; text: string }[] = []
+  const seen = new Set<string>()
+  for (const line of doc.split('\n')) {
+    const definition = line.match(/^\[\^([^\]\s]+)\]:[ \t]*(.*)$/)
+    if (!definition || seen.has(definition[1])) continue
+    seen.add(definition[1])
+    definitions.push({ id: definition[1], text: definition[2] })
+  }
+
+  const next = nextFootnoteId(doc)
+  const options: Completion[] = [{
+    label: `[^${next}]`,
+    detail: '新建脚注',
+    // 默认按标签排序，给新建项加权才能排在已有脚注前面
+    boost: 99,
+    apply: (view, _completion, from, to) => insertNewFootnote(view, from, to, next),
+  }]
+
+  for (const definition of definitions) {
+    const excerpt = definition.text.length > 24
+      ? `${definition.text.slice(0, 24)}…`
+      : definition.text || '空脚注'
+    options.push({
+      label: `[^${definition.id}]`,
+      detail: excerpt,
+      apply: (view: EditorView, _completion: Completion, from: number, to: number) =>
+        applyFootnoteReference(view, from, to, definition.id),
+    })
+  }
+
+  // from 落在 `[` 上：输入 `[^1` 时按整段过滤，标签都以 `[^` 开头
+  return { from: match.from, options, filter: true }
+}
+
+/** 跳转后的临时高亮：给命中的那一行套一个闪烁类，由 {@link scrollAndFlash} 清掉 */
+const flashLineEffect = StateEffect.define<number | null>()
+
+const flashLineField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(value, transaction) {
+    for (const effect of transaction.effects) {
+      if (!effect.is(flashLineEffect)) continue
+      if (effect.value === null) return Decoration.none
+      const line = transaction.state.doc.lineAt(effect.value)
+      return Decoration.set([Decoration.line({ class: 'cm-flash-line' }).range(line.from)])
+    }
+    return value
+  },
+  provide: (field) => EditorView.decorations.from(field),
+})
+
+let flashTimer: number | null = null
+
+/** 把光标放到目标位置、滚到可见处，并让那一行闪两下 */
+function scrollAndFlash(editor: EditorView, pos: number): void {
+  editor.dispatch({
+    selection: { anchor: pos },
+    effects: [
+      EditorView.scrollIntoView(pos, { y: 'start', yMargin: 60 }),
+      flashLineEffect.of(pos),
+    ],
+  })
+  editor.focus()
+  if (flashTimer !== null) window.clearTimeout(flashTimer)
+  flashTimer = window.setTimeout(() => {
+    flashTimer = null
+    if (view) view.dispatch({ effects: flashLineEffect.of(null) })
+  }, 1700)
 }
 
 onMounted(() => {
@@ -142,9 +338,9 @@ onMounted(() => {
       syntaxHighlighting(markdownHighlight),
       autocompletion({ override: [wikiCompletion] }),
       livePreview,
+      flashLineField,
       fenceLineDecorations,
-      search({ top: true }),
-      keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
+      keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
       placeholder('开始记录你的想法...'),
       editorTheme,
       EditorView.updateListener.of(onUpdate),
@@ -156,6 +352,8 @@ onMounted(() => {
   })
   view = new EditorView({ state, parent: hostRef.value as HTMLElement })
   hostRef.value?.addEventListener('nm:open-link', onOpenLink)
+  hostRef.value?.addEventListener('nm:scroll-anchor', onScrollAnchor)
+  hostRef.value?.addEventListener('nm:search-tag', onSearchTag)
   hostRef.value?.addEventListener('focusin', onFocusIn)
   hostRef.value?.addEventListener('focusout', onFocusOut)
   emitFormatState()
@@ -171,6 +369,8 @@ watch(() => imageStore.version, () => {
 
 onBeforeUnmount(() => {
   hostRef.value?.removeEventListener('nm:open-link', onOpenLink)
+  hostRef.value?.removeEventListener('nm:scroll-anchor', onScrollAnchor)
+  hostRef.value?.removeEventListener('nm:search-tag', onSearchTag)
   hostRef.value?.removeEventListener('focusin', onFocusIn)
   hostRef.value?.removeEventListener('focusout', onFocusOut)
   view?.destroy()
@@ -181,6 +381,48 @@ onBeforeUnmount(() => {
 function onOpenLink(event: Event): void {
   const target = (event as CustomEvent<string>).detail
   if (target) emit('open-note-link', target)
+}
+
+/** `[[#标题]]` 这类同篇锚点，在编辑区里直接定位 */
+function onScrollAnchor(event: Event): void {
+  const anchor = (event as CustomEvent<string>).detail
+  if (anchor) scrollToAnchor(anchor)
+}
+
+function onSearchTag(event: Event): void {
+  const tag = (event as CustomEvent<string>).detail
+  if (tag) emit('search-tag', tag)
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+/**
+ * 按标题文本或 `^块id` 定位。找不到就什么都不做，不打断当前编辑。
+ *
+ * <p>写法和 `livePreview` 的块 id 规则一致：块 id 是行尾的 ` ^id`。
+ */
+function scrollToAnchor(anchor: string): void {
+  if (!view) return
+  const text = anchor.trim().replace(/^\^/, '')
+  if (!text) return
+  const doc = view.state.doc
+
+  for (let number = 1; number <= doc.lines; number += 1) {
+    const line = doc.line(number)
+    if (!new RegExp(`(?:^|[ \\t])\\^${escapeRegExp(text)}[ \\t]*$`).test(line.text)) continue
+    scrollAndFlash(view, line.from + Math.max(0, line.text.lastIndexOf(`^${text}`)))
+    return
+  }
+
+  for (let number = 1; number <= doc.lines; number += 1) {
+    const line = doc.line(number)
+    const match = line.text.match(/^\s{0,3}#{1,6}\s+(.*)$/)
+    if (!match || match[1].trim() !== text) continue
+    scrollAndFlash(view, line.from + (line.text.length - match[1].length))
+    return
+  }
 }
 
 /** 光标进到表格格子里时，工具栏要禁掉"插入"——不然插入的块会落到表格外面 */
@@ -218,8 +460,26 @@ function onUpdate(update: ViewUpdate): void {
     emit('update:modelValue', update.state.doc.toString())
     emit('change')
   }
-  if (update.selectionSet && !applyingExternal) moveCaretOutOfTable(update.view)
+  if (update.selectionSet && !applyingExternal) {
+    moveCaretOutOfTable(update.view)
+    if (!update.docChanged) openFootnoteCompletion(update.view)
+  }
   if (update.docChanged || update.selectionSet) emitFormatState()
+}
+
+/**
+ * 光标落到 `[^` 后面时主动唤起补全。
+ *
+ * <p>CodeMirror 默认只在输入时触发；列表被点掉之后再回来就看不到了。
+ * 补全正在进行时不要重复调用，否则每次状态更新都会重启列表。
+ */
+function openFootnoteCompletion(editor: EditorView): void {
+  if (!editor.state.selection.main.empty) return
+  if (completionStatus(editor.state) === 'active') return
+  const head = editor.state.selection.main.head
+  const line = editor.state.doc.lineAt(head)
+  if (!/\[\^[^\]\s]*$/.test(editor.state.sliceDoc(line.from, head))) return
+  startCompletion(editor)
 }
 
 /**
@@ -378,7 +638,6 @@ function computeFormatState(state: EditorState): EditorFormatState {
   const lineText = line.text
   const italicText = before.replace(/\*\*/g, '')
   const heading = lineText.match(/^\s{0,3}(#{1,6})\s+/)
-  const colorMatch = [...before.matchAll(/<span class="pc-([0-9a-f]{6})">/g)].pop()
 
   let block = 'p'
   if (heading) block = `h${Math.min(heading[1].length, 3)}`
@@ -393,14 +652,13 @@ function computeFormatState(state: EditorState): EditorFormatState {
       redo: redoDepth(state) > 0,
       bold: parity(before, '**'),
       italic: parity(italicText, '*'),
-      underline: before.split('<u>').length > before.split('</u>').length,
       strikeThrough: parity(before, '~~'),
+      inlineCode: parity(before, '`'),
       insertUnorderedList: /^\s*[-*+]\s+/.test(lineText),
       insertOrderedList: /^\s*\d+[.)]\s+/.test(lineText),
       task: /^\s*[-*+]\s+\[[ xX]\]/.test(lineText),
     },
     block,
-    color: colorMatch ? `#${colorMatch[1]}` : '#3f3f46',
     highlight: highlight ? '#fff9c4' : 'transparent',
   }
 }
@@ -489,14 +747,9 @@ function runCommand(name: string, value?: string): void {
     case 'redo': redo(view); return
     case 'bold': wrapInline('**'); return
     case 'italic': wrapInline('*'); return
-    case 'underline': wrapInline('<u>', '</u>'); return
     case 'strikeThrough': wrapInline('~~'); return
     case 'highlight': wrapInline('=='); return
-    case 'highlightColor':
-      wrapInline(`<span class="hc-${(value ?? '#fff3b0').replace('#', '').toLowerCase()}">`, '</span>')
-      return
     case 'inlineCode': wrapInline('`'); return
-    case 'color': wrapInline(`<span class="pc-${(value ?? '#ff0000').replace('#', '').toLowerCase()}">`, '</span>'); return
     case 'insertUnorderedList':
       mapLines(view, (text) => {
         if (RE_TASK.test(text)) return text.replace(RE_TASK, '$1')
@@ -539,71 +792,11 @@ function shiftIndent(delta: number): void {
   })
 }
 
-/**
- * 去掉包住光标的最近一层 `<span class="pc-/hc-">`。
- *
- * <p>只在当前行里找：跨行包一层颜色没有意义，也会让删除范围扑空。
- */
-function clearInlineSpan(prefix: 'pc' | 'hc'): void {
-  if (!view) return
-  const state = view.state
-  const cursor = state.selection.main.from
-  const line = state.doc.lineAt(cursor)
-  const offset = cursor - line.from
-  const openPattern = new RegExp(`<span class="${prefix}-[0-9a-f]{6}">`, 'gi')
-  let open: RegExpExecArray | null = null
-  let match = openPattern.exec(line.text)
-  while (match) {
-    if (match.index >= offset) break
-    open = match
-    match = openPattern.exec(line.text)
-  }
-  if (!open) return
-  const closeIndex = line.text.indexOf('</span>', open.index)
-  if (closeIndex < 0) return
-  view.dispatch({
-    changes: [
-      { from: line.from + open.index, to: line.from + open.index + open[0].length },
-      { from: line.from + closeIndex, to: line.from + closeIndex + 7 },
-    ],
-  })
-}
-
-function clearHighlight(): void {
-  clearInlineSpan('hc')
-}
-
-function clearColor(): void {
-  clearInlineSpan('pc')
-}
-
-/** 橡皮擦：抹掉选区里的全部行内标记，留下纯文本 */
-function clearFormat(): void {
-  if (!view) return
-  const { from, to } = view.state.selection.main
-  if (from === to) return
-  const cleaned = view.state.sliceDoc(from, to)
-    .replace(/\*\*(.*?)\*\*/g, '$1')
-    .replace(/__(.*?)__/g, '$1')
-    .replace(/~~(.*?)~~/g, '$1')
-    .replace(/==(.*?)==/g, '$1')
-    .replace(/\*(.*?)\*/g, '$1')
-    .replace(/`(.*?)`/g, '$1')
-    .replace(/<\/?u>/g, '')
-    .replace(/<\/?mark>/g, '')
-    .replace(/<span class="(?:pc|hc)-[0-9a-f]{6}">/g, '')
-    .replace(/<\/span>/g, '')
-  view.dispatch({
-    changes: { from, to, insert: cleaned },
-    selection: { anchor: from, head: from + cleaned.length },
-  })
-}
-
 function setBlock(tag: string): void {
   if (!view) return
   mapLines(view, (text) => {
     const stripped = text.replace(RE_HEADING, '')
-    if (tag === 'p' || tag === 'div') return stripped
+    if (tag === 'p') return stripped
     if (tag === 'h1') return `# ${stripped}`
     if (tag === 'h2') return `## ${stripped}`
     if (tag === 'h3') return `### ${stripped}`
@@ -630,6 +823,19 @@ function insertRule(): void {
 
 function insertFence(): void {
   insertSnippet('```\n', '\n```', '')
+}
+
+/** 插入一个空的块级公式 */
+function insertMath(): void {
+  insertBlock('$$\n\n$$')
+}
+
+/** 插入脚注引用，并在文末追加定义、把光标移过去 */
+function insertFootnote(): void {
+  if (!view) return
+  const id = nextFootnoteId(view.state.doc.toString())
+  const { from, to } = view.state.selection.main
+  insertNewFootnote(view, from, to, id)
 }
 
 function insertWikiLink(): void {
@@ -663,10 +869,6 @@ function getSelectedText(): string | null {
   return view.state.sliceDoc(from, to).trim() || null
 }
 
-function openSearch(): void {
-  if (view) openSearchPanel(view)
-}
-
 function scrollToTop(): void {
   if (view) view.scrollDOM.scrollTop = 0
 }
@@ -676,17 +878,16 @@ defineExpose({
   getSelectedText,
   runCommand,
   setBlock,
-  clearFormat,
-  clearHighlight,
-  clearColor,
   insertTable,
   insertRule,
+  insertMath,
+  insertFootnote,
   insertFence,
   insertWikiLink,
   insertLink,
   insertEmbed,
-  openSearch,
   scrollToTop,
+  scrollToAnchor,
 })
 </script>
 
@@ -799,12 +1000,93 @@ defineExpose({
 
 .markdown-editor .cm-md-math {
   overflow-x: auto;
+  border: 2px solid transparent;
+  border-radius: 10px;
   padding: 8px 0;
+  transition: border-color .12s ease, background-color .12s ease;
 }
+
+/* 公式块没有可见边界，悬停时给一圈描边，提示这是一整块可以点进去编辑 */
+.markdown-editor .cm-md-math:hover {
+  border-color: #b9e3d0;
+  background: #fbfdfc;
+}
+
+.markdown-editor .tag-chip {
+  display: inline-block;
+  border-radius: 5px;
+  background: #eef6f1;
+  padding: 0 5px;
+  color: #2f8c6b;
+  font-size: .92em;
+  line-height: 1.6;
+  cursor: pointer;
+}
+
+.markdown-editor .tag-chip:hover {
+  background: #dcefe4;
+}
+
+.markdown-editor .footnote-ref {
+  font-size: .75em;
+  line-height: 0;
+  vertical-align: super;
+}
+
+.markdown-editor .footnote-ref a {
+  color: #2f8c6b;
+  text-decoration: none;
+  padding: 0 2px;
+}
+
+.markdown-editor .cm-footnote-def {
+  display: flex;
+  gap: 6px;
+  border-left: 2px solid #e4e4e7;
+  margin: 4px 0;
+  padding: 2px 0 2px 10px;
+  color: #71717a;
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.markdown-editor .cm-footnote-label {
+  flex-shrink: 0;
+  color: #2f8c6b;
+}
+
+/* 从引用跳过来时闪两下，让用户确认对应的是哪条说明 */
+.markdown-editor .cm-footnote-def.cm-footnote-flash {
+  animation: footnote-flash 1.6s ease-out;
+}
+
+@keyframes footnote-flash {
+  0%, 22%, 44% { background-color: #fde68a; }
+  11%, 33%, 100% { background-color: transparent; }
+}
+
+/* 跳转到标题/块之后，命中的那一行闪两下 */
+.markdown-editor .cm-flash-line {
+  animation: line-flash 1.7s ease-out;
+}
+
+@keyframes line-flash {
+  0%, 22%, 44% { background-color: #fde68a; }
+  11%, 33%, 100% { background-color: transparent; }
+}
+
+.markdown-editor .cm-md-block .ta-center { text-align: center; }
+.markdown-editor .cm-md-block .ta-right { text-align: right; }
 
 .markdown-editor .cm-md-block img {
   max-width: 100%;
   border-radius: 8px;
+}
+
+/* 编辑态里注释保留为灰色文本，只有阅读模式才隐藏 */
+.markdown-editor .md-comment {
+  color: #a1a1aa;
+  white-space: pre-wrap;
 }
 
 .markdown-editor .cm-md-block .image-missing {
@@ -820,32 +1102,6 @@ defineExpose({
 
 .markdown-editor .math-inline .katex {
   font-size: 1.02em;
-}
-
-/* 默认搜索面板用 <br> 换行，窄栏里会折成锯齿状；改成按行流式排布 */
-.markdown-editor .cm-panel.cm-search {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-  padding: 9px 12px;
-  font-size: 13px;
-}
-
-.markdown-editor .cm-panel.cm-search br { display: none; }
-.markdown-editor .cm-panel.cm-search .cm-textfield { flex: 1 1 120px; min-width: 0; }
-.markdown-editor .cm-panel.cm-search label {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  font-size: 12px;
-  color: #71717a;
-}
-.markdown-editor .cm-panel.cm-search button[name="close"] {
-  border: 0;
-  background: transparent;
-  color: #a1a1aa;
-  font-size: 16px;
 }
 
 /* 渲染块的内容样式：Tailwind preflight 会重置 list-style，这里显式补回来 */
@@ -1116,4 +1372,47 @@ defineExpose({
   cursor: zoom-out;
 }
 .cm-image-lightbox img { max-width: 100%; max-height: 100%; border-radius: 6px; box-shadow: 0 24px 60px rgba(0, 0, 0, .5); }
+
+/* 自动补全：默认是系统蓝底单行，和站内浮层不搭 */
+.markdown-editor .cm-tooltip.cm-tooltip-autocomplete {
+  overflow: hidden;
+  border: 1px solid #e4e4e7;
+  border-radius: 10px;
+  background: #ffffff;
+  box-shadow: 0 10px 28px rgba(24, 24, 27, .14);
+}
+.markdown-editor .cm-tooltip-autocomplete > ul {
+  max-height: 260px;
+  padding: 4px;
+  font-family: inherit;
+  font-size: 13px;
+}
+.markdown-editor .cm-tooltip-autocomplete > ul > li {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  border-radius: 6px;
+  padding: 6px 9px;
+  color: #3f3f46;
+  line-height: 1.5;
+}
+.markdown-editor .cm-tooltip-autocomplete > ul > li[aria-selected] {
+  background: #e8f5ee;
+  color: #1f6f52;
+}
+.markdown-editor .cm-tooltip-autocomplete .cm-completionLabel {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12.5px;
+}
+.markdown-editor .cm-tooltip-autocomplete .cm-completionDetail {
+  margin-left: auto;
+  overflow: hidden;
+  color: #a1a1aa;
+  font-style: normal;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.markdown-editor .cm-tooltip-autocomplete > ul > li[aria-selected] .cm-completionDetail {
+  color: #5c9c80;
+}
 </style>
