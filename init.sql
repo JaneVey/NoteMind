@@ -283,6 +283,25 @@ CREATE UNIQUE INDEX uk_note_link_source_target ON note_link (source_note_id, tar
 CREATE INDEX        idx_note_link_user_id      ON note_link (user_id);
 CREATE INDEX        idx_note_link_target       ON note_link (target_note_id);
 
+-- 5.5 note_image 笔记图片
+--     删除策略：硬删（记录与 MinIO 对象一起删，由 Service 显式处理）
+--     说明：笔记用 ![[文件名]] 引用，名字在同一用户下必须唯一；
+--          content_hash 用于粘贴去重——同一张图只存一份。
+--          不用外键级联：删用户时图片由 Service 决定怎么处理。
+CREATE TABLE note_image (
+    id           BIGSERIAL PRIMARY KEY,
+    user_id      BIGINT       NOT NULL REFERENCES sys_user (id),
+    file_name    VARCHAR(200) NOT NULL,
+    object_key   VARCHAR(500) NOT NULL,
+    content_hash VARCHAR(64)  NOT NULL,
+    size_bytes   BIGINT       NOT NULL DEFAULT 0,
+    created_at   TIMESTAMPTZ  NOT NULL DEFAULT NOW()
+);
+
+CREATE UNIQUE INDEX uk_note_image_user_name   ON note_image (user_id, file_name);
+CREATE UNIQUE INDEX uk_note_image_user_hash   ON note_image (user_id, content_hash);
+CREATE INDEX        idx_note_image_user_time  ON note_image (user_id, created_at DESC);
+
 -- ============================================================
 -- 6. AI 助手模块
 -- ============================================================

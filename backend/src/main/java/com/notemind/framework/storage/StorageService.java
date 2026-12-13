@@ -43,22 +43,26 @@ public class StorageService {
      * 上传图片。
      *
      * @param name 调用方指定的对象名（不含扩展名）。为 null 时用随机 UUID。
-     *             笔记里用 `![[文件名]]` 引用图片，必须让对象名可预测，
-     *             否则「名字 → URL」无从对应。
      */
     public String uploadImage(MultipartFile file, String folder, String name) {
+        String key = folder + "/" + objectName(name, objectExtension(file));
+        putImage(file, key);
+        return publicUrl(key);
+    }
+
+    /**
+     * 按指定对象键上传图片，返回对象键本身。
+     *
+     * <p>笔记图片需要自己掌握键（删除时要按它删），不能只拿一个拼好的 URL。
+     */
+    public String putImage(MultipartFile file, String key) {
         if (file == null || file.isEmpty()) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, "文件不能为空");
         }
-        String extension = CONTENT_TYPE_EXT.get(file.getContentType());
-        if (extension == null) {
-            throw new BusinessException(ErrorCode.PARAM_INVALID, "仅支持 PNG / JPEG / WebP 图片");
-        }
+        objectExtension(file);
         if (file.getSize() > MAX_IMAGE_SIZE) {
             throw new BusinessException(ErrorCode.PARAM_INVALID, "图片不能超过 1MB");
         }
-
-        String key = folder + "/" + objectName(name, extension);
         try (InputStream input = file.getInputStream()) {
             minioClient.putObject(PutObjectArgs.builder()
                     .bucket(bucket)
@@ -70,7 +74,16 @@ public class StorageService {
             log.error("图片上传失败 key={}", key, e);
             throw new BusinessException(ErrorCode.SYSTEM_ERROR, "图片上传失败");
         }
-        return publicUrl(key);
+        return key;
+    }
+
+    /** 校验内容类型并返回扩展名，不支持的类型在这里就拒绝 */
+    public static String objectExtension(MultipartFile file) {
+        String extension = CONTENT_TYPE_EXT.get(file.getContentType());
+        if (extension == null) {
+            throw new BusinessException(ErrorCode.PARAM_INVALID, "仅支持 PNG / JPEG / WebP 图片");
+        }
+        return extension;
     }
 
     /**
@@ -97,16 +110,12 @@ public class StorageService {
         return base + extension;
     }
 
-    private String publicUrl(String key) {
+    /** 对象键 → 可匿名访问的完整 URL */
+    public String publicUrl(String key) {
         String base = endpoint.endsWith("/")
                 ? endpoint.substring(0, endpoint.length() - 1)
                 : endpoint;
         return base + "/" + bucket + "/" + key;
-    }
-
-    /** 给前端拼图片地址用的目录前缀，结尾带 `/` */
-    public String publicBase(String prefix) {
-        return publicUrl(prefix);
     }
 
     /**

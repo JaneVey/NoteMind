@@ -23,7 +23,13 @@
     <span class="toolbar-divider" />
     <ToolbarMenu>
       <template #trigger="{ isOpen, toggle }">
-        <button class="format-select" :class="isOpen ? 'format-select-active' : ''" title="插入" @click="toggle"><CirclePlus class="h-4 w-4" />插入 <ChevronDown class="h-3.5 w-3.5" /></button>
+        <button
+          class="format-select"
+          :class="isOpen ? 'format-select-active' : ''"
+          :disabled="insertDisabled"
+          :title="insertDisabled ? '编辑表格时不能插入块级内容' : '插入'"
+          @click="toggleInsert(toggle)"
+        ><CirclePlus class="h-4 w-4" />插入 <ChevronDown class="h-3.5 w-3.5" /></button>
       </template>
       <template #panel="{ close }">
         <div class="insert-menu" @mouseleave="closeTablePicker">
@@ -145,9 +151,17 @@ import ToolbarMenu from './ToolbarMenu.vue'
 const props = withDefaults(defineProps<{
   viewMode: ViewMode
   formatState?: EditorFormatState
+  /** 光标在表格格子里：禁止插入块级内容，否则会落到表格外面 */
+  insertDisabled?: boolean
 }>(), {
   formatState: () => ({ commands: {}, block: 'p', color: '#3f3f46', highlight: 'transparent' }),
+  insertDisabled: false,
 })
+
+function toggleInsert(toggle: () => void): void {
+  if (props.insertDisabled) return
+  toggle()
+}
 
 const emit = defineEmits<{
   'run-command': [command: string, value?: string]
@@ -253,6 +267,8 @@ function pickTable(close: () => void): void {
 .format-button { height: 28px; width: 28px; font-size: 14px; }
 .format-select { display: inline-flex; height: 28px; align-items: center; gap: 4px; border-radius: 5px; padding: 0 8px; font-size: 12px; color: #52525b; }
 .format-select:hover, .format-select-active, .format-button-active { background: #f0f0ee; color: #27272a; }
+.format-select:disabled { opacity: .4; cursor: default; }
+.format-select:disabled:hover { background: transparent; color: #52525b; }
 .format-button-on { background: #e8f5ee; color: #247456; }
 .format-button-strong { color: #27272a; }
 .format-button:disabled { opacity: .35; cursor: default; }

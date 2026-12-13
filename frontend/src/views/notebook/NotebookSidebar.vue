@@ -158,6 +158,12 @@
         :folders="folders"
         @open-search-result="emit('open-search-result', $event)"
       />
+
+      <ImagePanel
+        v-else-if="sideTab === 'images'"
+        @insert="emit('insert-image', $event)"
+        @renamed="(from, to) => emit('image-renamed', from, to)"
+      />
     </section>
 
     <div class="notebook-switcher">
@@ -199,7 +205,7 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue'
 import {
-  ArrowUpDown, Check, ChevronDown, ChevronUp, ChevronsUpDown, Clock3, Folder, FolderPlus,
+  ArrowUpDown, Check, ChevronDown, ChevronUp, ChevronsUpDown, Clock3, Folder, FolderPlus, Image,
   ListTree, NotepadText, PanelLeftClose, PanelTop, Search,
   Settings2, SquarePen,
 } from 'lucide-vue-next'
@@ -209,6 +215,7 @@ import type { Notebook } from '@/types/note'
 import NotebookGlyph from './NotebookGlyph.vue'
 import NotebookSearchPanel from './NotebookSearchPanel.vue'
 import NotebookTree from './NotebookTree.vue'
+import ImagePanel from './ImagePanel.vue'
 import { compareFoldersBy, compareNotesBy, filterFolderNotes, findFolderName, sortOptions } from './noteList'
 import type {
   FolderNode, ItemAction, NotebookFolder, NotebookNote, RecentGroupLabel, SideTab, SortOption,
@@ -248,6 +255,10 @@ const emit = defineEmits<{
   'folder-action': [action: ItemAction, folderId: Id]
   'select-notebook': [notebookId: Id]
   'manage-notebooks': []
+  /** 图片面板里点了缩略图，把 `![[名字]]` 插到当前笔记 */
+  'insert-image': [name: string]
+  /** 图片改名后各笔记的引用已被改写，容器需要同步当前笔记 */
+  'image-renamed': [from: string, to: string]
 }>()
 
 const sideTab = ref<SideTab>('folders')
@@ -270,6 +281,7 @@ const sideTabs = [
   { key: 'folders', icon: ListTree, label: '文件夹' },
   { key: 'recent', icon: Clock3, label: '最近编辑' },
   { key: 'search', icon: Search, label: '搜索' },
+  { key: 'images', icon: Image, label: '图片' },
 ] as const
 
 const recentGroupLabels: RecentGroupLabel[] = ['今天', '过去 7 天', '过去 30 天']

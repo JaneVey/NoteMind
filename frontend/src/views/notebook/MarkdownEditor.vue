@@ -28,9 +28,9 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown'
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { tags } from '@lezer/highlight'
 import { openSearchPanel, search, searchKeymap } from '@codemirror/search'
-import { getNoteImageBase, uploadImage } from '@/api/file'
-import { setNoteImageBase } from '@/utils/markdown'
 import { useToast } from '@/composables/useToast'
+import { useImageStore } from '@/stores/imageStore'
+import { isValidTable, parseBlocks } from '@/utils/markdownBlocks'
 import type { EditorFormatState, LinkCandidate } from './types'
 import { fenceLineDecorations, livePreview, refreshPreview } from './livePreview'
 
@@ -54,10 +54,13 @@ const emit = defineEmits<{
   change: []
   'update:formatState': [state: EditorFormatState]
   'open-note-link': [target: string]
+  /** 光标是否落在表格格子里；为 true 时工具栏要禁掉"插入" */
+  'cell-editing': [editing: boolean]
 }>()
 
 const hostRef = ref<HTMLElement | null>(null)
 const toast = useToast()
+const imageStore = useImageStore()
 let view: EditorView | null = null
 /** 外部改内容（切笔记、AI 写回）时压住 update 回调，避免回环 */
 let applyingExternal = false
@@ -103,8 +106,19 @@ const editorTheme = EditorView.theme({
   },
 }, { dark: false })
 
-/** `[[` 之后弹出笔记候选，选中即补上标题和收尾的 `]]` */
+/** `[[` 补笔记、`![[` 补图片；选中即补上收尾的 `]]` */
 function wikiCompletion(context: CompletionContext): CompletionResult | null {
+  // 先判 `![[`：它也满足 `[[` 的模式，顺序反了会把 `!` 留在原地
+  const embed = context.matchBefore(/!\[\[[^\[\]\n]*/)
+  if (embed) {
+    const options = imageStore.images.map((image) => ({
+      label: image.name,
+      detail: '图片',
+      apply: `${image.name}]]`,
+    }))
+    return { from: embed.from + 3, options, filter: true }
+  }
+
   const before = context.matchBefore(/\[\[[^\]\n]*/)
   if (!before) return null
   const options = (props.linkCandidates ?? []).map((candidate) => ({
@@ -142,18 +156,23 @@ onMounted(() => {
   })
   view = new EditorView({ state, parent: hostRef.value as HTMLElement })
   hostRef.value?.addEventListener('nm:open-link', onOpenLink)
+  hostRef.value?.addEventListener('focusin', onFocusIn)
+  hostRef.value?.addEventListener('focusout', onFocusOut)
   emitFormatState()
 
-  // 图片目录前缀异步到货，拿到之后要重渲染一次，否则 ![[图片]] 还是「找不到」
-  void getNoteImageBase().then((base) => {
-    if (!base) return
-    setNoteImageBase(base)
-    view?.dispatch({ effects: refreshPreview.of(null) })
-  })
+  // 图片清单异步到货，拿到之后要重渲染一次，否则 ![[图片]] 还是「找不到」
+  void imageStore.ensureLoaded()
+})
+
+// 清单变化（上传、改名、删除）后，让所有块重新渲染一遍
+watch(() => imageStore.version, () => {
+  view?.dispatch({ effects: refreshPreview.of(null) })
 })
 
 onBeforeUnmount(() => {
   hostRef.value?.removeEventListener('nm:open-link', onOpenLink)
+  hostRef.value?.removeEventListener('focusin', onFocusIn)
+  hostRef.value?.removeEventListener('focusout', onFocusOut)
   view?.destroy()
   view = null
 })
@@ -162,6 +181,29 @@ onBeforeUnmount(() => {
 function onOpenLink(event: Event): void {
   const target = (event as CustomEvent<string>).detail
   if (target) emit('open-note-link', target)
+}
+
+/** 光标进到表格格子里时，工具栏要禁掉"插入"——不然插入的块会落到表格外面 */
+let cellEditing = false
+
+function isTableCell(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLInputElement) && !(target instanceof HTMLTextAreaElement)) return false
+  return Boolean(target.closest('.cm-table-shell'))
+}
+
+function emitCellEditing(next: boolean): void {
+  if (cellEditing === next) return
+  cellEditing = next
+  emit('cell-editing', next)
+}
+
+function onFocusIn(event: FocusEvent): void {
+  emitCellEditing(isTableCell(event.target))
+}
+
+function onFocusOut(event: FocusEvent): void {
+  // 焦点在表格内部转移时 next 仍是输入框，只有真正离开才解除
+  emitCellEditing(isTableCell(event.relatedTarget))
 }
 
 watch(() => props.modelValue, (value) => {
@@ -176,7 +218,26 @@ function onUpdate(update: ViewUpdate): void {
     emit('update:modelValue', update.state.doc.toString())
     emit('change')
   }
+  if (update.selectionSet && !applyingExternal) moveCaretOutOfTable(update.view)
   if (update.docChanged || update.selectionSet) emitFormatState()
+}
+
+/**
+ * 表格块永远是渲染态，光标落进去会被整块盖住（看不见也改不了），
+ * 所以一落到表格行上就把它挪到表格之后。
+ */
+function moveCaretOutOfTable(editor: EditorView): void {
+  const head = editor.state.selection.main.head
+  const line = editor.state.doc.lineAt(head)
+  if (!/^\s{0,3}\|/.test(line.text)) return
+  const table = parseBlocks(editor.state.doc.toString()).find((block) =>
+    block.kind === 'table'
+    && head >= block.from
+    && head <= block.to
+    && isValidTable(editor.state.doc.sliceString(block.from, block.to)))
+  if (!table) return
+  const target = Math.min(table.to + 1, editor.state.doc.length)
+  if (target !== head) editor.dispatch({ selection: { anchor: target } })
 }
 
 /* ---------------- 粘贴 / 拖入图片 ---------------- */
@@ -193,7 +254,13 @@ function imageFilesFrom(data: DataTransfer | null): File[] {
   return files
 }
 
+/** 事件发生在表格格子的输入框里时，交给浏览器默认处理，别走正文的插入逻辑 */
+function isFormTarget(target: EventTarget | null): boolean {
+  return target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement
+}
+
 function onPaste(event: ClipboardEvent, editor: EditorView): boolean {
+  if (isFormTarget(event.target)) return false
   const files = imageFilesFrom(event.clipboardData)
   if (!files.length) return false
   event.preventDefault()
@@ -202,6 +269,7 @@ function onPaste(event: ClipboardEvent, editor: EditorView): boolean {
 }
 
 function onDrop(event: DragEvent, editor: EditorView): boolean {
+  if (isFormTarget(event.target)) return false
   const files = imageFilesFrom(event.dataTransfer)
   if (!files.length) return false
   event.preventDefault()
@@ -213,10 +281,21 @@ async function insertImages(editor: EditorView, files: File[]): Promise<void> {
   for (const file of files) {
     try {
       const prepared = await shrinkIfNeeded(file)
-      const name = pastedImageName(prepared)
       // 只有原图比正文宽时才写宽度，否则小图会被强行放大
       const width = (await imageWidth(prepared)) > 800 ? '|800' : ''
-      await uploadImage(prepared, 'note-image', name)
+
+      // 内容已经存在就复用已有名字，不再重复上传
+      const hash = await sha256(prepared)
+      let name = hash ? imageStore.findByHash(hash)?.name ?? null : null
+      if (!name) {
+        const image = await imageStore.upload(prepared, pastedImageName(prepared))
+        if (!image) {
+          toast.error('图片上传失败')
+          continue
+        }
+        name = image.name
+      }
+
       const snippet = `![[${name}${width}]]`
       const { from, to } = editor.state.selection.main
       editor.dispatch({
@@ -226,6 +305,16 @@ async function insertImages(editor: EditorView, files: File[]): Promise<void> {
     } catch {
       toast.error('图片上传失败')
     }
+  }
+}
+
+/** 与后端一致的 SHA-256 十六进制串；非安全上下文下返回空串，退化成只靠后端判重 */
+async function sha256(file: File): Promise<string> {
+  try {
+    const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer())
+    return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')
+  } catch {
+    return ''
   }
 }
 
@@ -382,8 +471,7 @@ function insertBlock(text: string): void {
   view.focus()
 }
 
-function insertSnippet(open: string, close: string, placeholderText = ''): void {
-  if (!view) return
+function insertSnippet(open: string, close: string, placeholderText = ''): void {  if (!view) return
   const { from, to } = view.state.selection.main
   const selected = view.state.sliceDoc(from, to) || placeholderText
   const snippet = open + selected + close
@@ -552,6 +640,18 @@ function insertLink(text: string, target: string): void {
   insertSnippet(`[${text}](`, ')', target)
 }
 
+/** 从图片面板插一条引用到光标处 */
+function insertEmbed(name: string): void {
+  if (!view) return
+  const text = `![[${name}]]`
+  const { from, to } = view.state.selection.main
+  view.dispatch({
+    changes: { from, to, insert: text },
+    selection: { anchor: from + text.length },
+  })
+  view.focus()
+}
+
 function focus(): void {
   view?.focus()
 }
@@ -584,6 +684,7 @@ defineExpose({
   insertFence,
   insertWikiLink,
   insertLink,
+  insertEmbed,
   openSearch,
   scrollToTop,
 })
@@ -596,7 +697,19 @@ defineExpose({
 
 .markdown-editor .cm-content {
   padding-bottom: 200px;
+  /* 内容宽度锁在可视区：否则宽表格会把整篇撑开，表格自己的横向滚动就失效了 */
+  max-width: 100%;
 }
+
+/* 正文不需要横向滚动：长行由 lineWrapping 折行，代码块自己内部滚动 */
+.markdown-editor .cm-scroller { overflow-x: hidden; }
+
+/* 块内最后一个元素的底部外边距，会在块与块之间变成一条死空间 */
+.markdown-editor .cm-md-block > :last-child { margin-bottom: 0; }
+
+/* 整段只有一张图时，行内基线会在图片下方留一条缝。
+   块级可去掉这条缝，但宽度要按图片收缩，否则工具栏和缩放手柄会跑到整行最右边 */
+.markdown-editor .cm-md-block p > .cm-image:only-child { display: block; width: fit-content; }
 
 .markdown-editor .cm-md-block {
   padding: 2px 0;
@@ -827,5 +940,180 @@ defineExpose({
   vertical-align: top;
 }
 .markdown-editor .cm-md-block th { background: #f7f7f5; font-weight: 600; }
+
+/* 表格格子：不编辑时显示渲染结果（粗体、行内码、双链），点一下才露出输入框。
+   列宽固定、高度随内容变：文字超出宽度就折行，每折一行多一行高度 */
+.markdown-editor .cm-md-block .cm-md-table th,
+.markdown-editor .cm-md-block .cm-md-table td { position: relative; }
+.markdown-editor .cm-md-block .cm-md-table .cm-table-cell-view {
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+/* 输入框绝对定位铺满格子：不参与列宽计算，编辑时格子尺寸不会跳 */
+.markdown-editor .cm-md-block .cm-md-table .cm-table-input {
+  position: absolute;
+  inset: 0;
+  display: none;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  padding: 7px 10px;
+  font: inherit;
+  line-height: inherit;
+  color: inherit;
+  outline: none;
+  overflow: hidden;
+  resize: none;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.markdown-editor .cm-md-block .cm-md-table .cm-cell-editing .cm-table-cell-view { visibility: hidden; }
+.markdown-editor .cm-md-block .cm-md-table .cm-cell-editing .cm-table-input { display: block; }
+
+/* 表格外壳：上方/左方留出拖拽手柄的位置，右侧留出放列加号的位置；
+   宽度跟着表格走，加号才落在表格中间而不是整行中间 */
+.cm-table-shell {
+  position: relative;
+  width: fit-content;
+  max-width: 100%;
+  margin: 16px 0;
+  padding: 18px 26px 0 18px;
+}
+
+/* 横向滚动交给这一层：表格下方才能夹出一条放加号的窄带 */
+.cm-table-body { max-width: 100%; overflow-x: auto; }
+.markdown-editor .cm-md-block .cm-md-table {
+  display: table;
+  /* 固定列宽：文字多了折行而不是把列撑宽 */
+  table-layout: fixed;
+  width: 100%;
+  min-width: 100%;
+  max-width: none;
+  margin: 0;
+  overflow: visible;
+}
+
+/* 下方窄带是 tfoot 里的整行，宽度天然等于整张表；右侧窄带贴在表格右边外侧 */
+.markdown-editor .cm-md-block td.cm-table-row-strip {
+  height: 26px;
+  min-width: 0;
+  border: 0;
+  border-top: 1px solid #ededed;
+  padding: 0;
+  cursor: pointer;
+  text-align: center;
+  vertical-align: middle;
+}
+.markdown-editor .cm-md-block td.cm-table-row-strip:hover { background: #f7f7f5; }
+.cm-table-col-strip {
+  position: absolute;
+  top: 0;
+  right: 0;
+  display: none;
+  width: 26px;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.cm-table-col-strip:hover { background: #f7f7f5; }
+
+.cm-table-add {
+  display: none;
+  height: 22px;
+  width: 22px;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  color: #9a9a9e;
+  cursor: pointer;
+  font-size: 18px;
+  line-height: 1;
+}
+.cm-table-add:hover { color: #247456; }
+
+/* 行列拖拽手柄：只在这两条留白里出现，鼠标进留白才显示 */
+.cm-table-gutter { position: absolute; z-index: 3; }
+.cm-table-gutter-row { left: 0; width: 18px; }
+.cm-table-gutter-col { top: 0; height: 18px; }
+.cm-table-grip {
+  position: absolute;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  padding: 0;
+  color: #b4b4b8;
+  cursor: grab;
+}
+.cm-table-grip:hover { color: #247456; }
+.cm-table-grip:active { cursor: grabbing; }
+.cm-table-grip-row { left: 0; width: 18px; }
+.cm-table-grip-col { top: 0; height: 18px; }
+
+/* 拖动时显示的插入位置指示线 */
+.cm-table-drop-line {
+  position: absolute;
+  z-index: 4;
+  display: none;
+  border-radius: 1px;
+  background: #247456;
+  pointer-events: none;
+}
+
+/* 单元格选区与操作条 */
+.markdown-editor .cm-md-block .cm-md-table th.cm-cell-selected,
+.markdown-editor .cm-md-block .cm-md-table td.cm-cell-selected { background: #e8f5ee; }
+.cm-table-tools {
+  position: absolute;
+  z-index: 3;
+  display: none;
+  gap: 4px;
+  border-radius: 8px;
+  background: #ffffff;
+  padding: 4px;
+  box-shadow: 0 6px 18px rgba(24, 24, 27, .16);
+}
+.cm-table-tools button { border-radius: 5px; padding: 4px 8px; font-size: 12px; color: #3f3f46; }
+.cm-table-tools button:hover { background: #e8f5ee; color: #247456; }
 .markdown-editor .cm-md-block mark { border-radius: 3px; background: #fff3b0; padding: 0 2px; }
+
+/* 图片交互：选中描边 + 右下角改宽手柄。
+   这组样式不限定在 .markdown-editor 下，阅读视图复用了同一套 DOM */
+.cm-image { position: relative; display: inline-block; max-width: 100%; }
+.cm-image img { display: block; max-width: 100%; border-radius: 8px; }
+.cm-image-selected img { box-shadow: 0 0 0 3px #3f3f46; }
+.cm-image-resize {
+  position: absolute;
+  right: 6px;
+  bottom: 6px;
+  display: none;
+  height: 18px;
+  width: 18px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, .9);
+  color: #3f3f46;
+  cursor: nwse-resize;
+  box-shadow: 0 1px 4px rgba(24, 24, 27, .18);
+}
+.cm-image-selected .cm-image-resize { display: inline-flex; }
+.cm-image-resizing { user-select: none; }
+.cm-image-lightbox {
+  position: fixed;
+  z-index: 900;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, .82);
+  padding: 32px;
+  cursor: zoom-out;
+}
+.cm-image-lightbox img { max-width: 100%; max-height: 100%; border-radius: 6px; box-shadow: 0 24px 60px rgba(0, 0, 0, .5); }
 </style>

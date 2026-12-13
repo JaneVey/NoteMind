@@ -167,3 +167,22 @@ export function blockAt(blocks: MdBlock[], pos: number): MdBlock | null {
   }
   return null
 }
+
+/**
+ * 是不是一张真正能渲染的表格：至少两行，且第二行全是分隔符。
+ *
+ * <p>只写了一行 `| a |` 的时候还不是表格，那种块要允许继续编辑源码；
+ * 判断标准和 `renderTable` 保持一致。
+ */
+export function isValidTable(source: string): boolean {
+  const rows = source
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => /^\|.*\|$/.test(line))
+  if (rows.length < 2) return false
+  const separator = rows[1]
+    .replace(/^\||\|$/g, '')
+    .split(/(?<!\\)\|/)
+    .map((cell) => cell.trim())
+  return separator.length > 0 && separator.every((cell) => /^:?-{2,}:?$/.test(cell))
+}

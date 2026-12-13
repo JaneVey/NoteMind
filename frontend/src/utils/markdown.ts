@@ -57,20 +57,21 @@ function isExternalUrl(value: string): boolean {
 }
 
 /**
- * 笔记图片目录前缀，由 api 层在登录后写入。
+ * 名字 → 图片地址的解析器，由图片 store 在初始化时注册。
  *
- * <p>`![[文件名]]` 里的文件名要拼成可访问地址，而 MinIO 的 endpoint/bucket
- * 只有后端知道。前缀为空时（游客、或请求还没回来）一律按「找不到」渲染。
+ * <p>`![[文件名]]` 里的名字能不能解析出地址，取决于用户资产清单里有没有这张图，
+ * 所以渲染层不自己拼 URL，而是问解析器要。返回 null 一律按「找不到」渲染。
+ * 用注册回调而不是直接 import store，是为了避免工具层反向依赖状态层。
  */
-let noteImageBase = ''
+let imageResolver: ((name: string) => string | null) | null = null
 
-export function setNoteImageBase(base: string): void {
-  noteImageBase = base
+export function setImageResolver(resolver: ((name: string) => string | null) | null): void {
+  imageResolver = resolver
 }
 
-/** 名字里可能带 `/`（`文件夹/图片.png`），逐段编码，斜杠本身保留 */
-export function noteImageUrl(name: string): string {
-  return noteImageBase + name.split('/').map(encodeURIComponent).join('/')
+/** 解析图片地址；没有注册解析器或名字不在清单里都返回 null */
+export function resolveImage(name: string): string | null {
+  return imageResolver?.(name) ?? null
 }
 
 const IMAGE_FILE = /\.(png|jpe?g|gif|webp|svg|bmp)$/i
@@ -83,11 +84,10 @@ const IMAGE_FILE = /\.(png|jpe?g|gif|webp|svg|bmp)$/i
  */
 function imageEmbedHtml(name: string, width?: string): string {
   const label = name.split('/').filter(Boolean).pop() ?? name
-  // 前缀还没拿到（游客 / 请求未回）时直接给占位，避免渲染出一个空 src 的 img
-  if (!noteImageBase) {
+  const src = resolveImage(name)
+  if (!src) {
     return `<span class="image-missing" data-embed="${attrValue(name)}">找不到“${label}”。</span>`
   }
-  const src = noteImageUrl(name)
   const size = width ? ` width="${Number(width)}"` : ''
   return `<img src="${attrValue(src)}" alt="${attrValue(label)}" data-embed="${attrValue(name)}"${size}>`
 }

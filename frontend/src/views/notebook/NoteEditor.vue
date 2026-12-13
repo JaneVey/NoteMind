@@ -3,6 +3,7 @@
     <EditorToolbar
       :view-mode="viewMode"
       :format-state="formatState"
+      :insert-disabled="cellEditing"
       @run-command="runCommand"
       @clear-format="clearFormat"
       @format-block="setBlock"
@@ -26,7 +27,7 @@
       @confirm="confirmMarkdownLink"
     />
 
-    <article ref="articleRef" class="min-h-0 flex-1 overflow-y-auto bg-white">
+    <article ref="articleRef" class="min-h-0 flex-1 overflow-y-auto overflow-x-hidden bg-white">
       <div class="editor-page">
         <input
           :value="titleDraft"
@@ -49,6 +50,7 @@
           @update:model-value="onEditorInput"
           @change="emit('change')"
           @update:format-state="formatState = $event"
+          @cell-editing="cellEditing = $event"
           @open-note-link="emit('open-note-link', $event)"
         />
 
@@ -79,9 +81,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import type { Id } from '@/types/common'
-import { getNoteImageBase } from '@/api/file'
-import { renderMarkdown, setNoteImageBase } from '@/utils/markdown'
+import { useImageStore } from '@/stores/imageStore'
+import { renderMarkdown } from '@/utils/markdown'
 import { applyPaletteClasses, renderMathIn } from '@/utils/richDom'
+import { decorateImages } from './imageWidgets'
 import EditorToolbar from './EditorToolbar.vue'
 import LinkDialog from './LinkDialog.vue'
 import MarkdownEditor from './MarkdownEditor.vue'
@@ -128,18 +131,18 @@ const formatState = ref<EditorFormatState>({
   color: '#3f3f46',
   highlight: 'transparent',
 })
+/** 光标在表格格子里时禁用工具栏的「插入」，避免块级内容插到表格外面 */
+const cellEditing = ref(false)
 
-/** 笔记图片目录前缀；异步到货，到货后渲染结果需要重算 */
-const imageBase = ref('')
+const imageStore = useImageStore()
 const renderedNoteContent = computed(() => {
-  setNoteImageBase(imageBase.value)
+  // 读一下清单版本，图片上传/改名/删除后这里会重算
+  imageStore.version
   return renderMarkdown(props.content)
 })
 
 onMounted(() => {
-  void getNoteImageBase().then((base) => {
-    if (base) imageBase.value = base
-  })
+  void imageStore.ensureLoaded()
 })
 
 watch(() => props.title, (value) => {
@@ -152,6 +155,8 @@ watch([renderedNoteContent, () => props.viewMode], () => {
     if (!readingRef.value) return
     applyPaletteClasses(readingRef.value)
     renderMathIn(readingRef.value)
+    // 阅读视图只有「查看大图」，没有编辑与改宽
+    decorateImages(readingRef.value)
   })
 })
 
@@ -270,6 +275,15 @@ function getSelectedText(): string | null {
   return editorRef.value?.getSelectedText() ?? null
 }
 
+/** 从图片面板插入一条引用；阅读态先切回编辑态 */
+async function insertImageEmbed(name: string): Promise<void> {
+  if (props.viewMode !== 'writing') {
+    emit('update:viewMode', 'writing')
+    await nextTick()
+  }
+  editorRef.value?.insertEmbed(name)
+}
+
 /* ---------------- 阅读视图里的交互 ---------------- */
 
 /**
@@ -348,7 +362,7 @@ function scrollToAnchor(anchor: string): void {
   heading?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 }
 
-defineExpose({ getSelectedText })
+defineExpose({ getSelectedText, insertImageEmbed })
 </script>
 
 <style scoped>

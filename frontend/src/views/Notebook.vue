@@ -25,6 +25,8 @@
       @folder-action="handleFolderAction"
       @select-notebook="switchNotebook"
       @manage-notebooks="openNotebookManager"
+      @insert-image="insertImageEmbed"
+      @image-renamed="onImageRenamed"
     />
 
     <div class="flex min-h-0 min-w-0 flex-1 flex-col">
@@ -675,6 +677,32 @@ async function commitTitle(value: string): Promise<void> {
     return
   }
   toast.success('笔记已重命名')
+}
+
+/** 图片面板里点了缩略图：把 `![[名字]]` 插到当前笔记的光标处 */
+function insertImageEmbed(name: string): void {
+  if (activeNoteId.value === null) {
+    toast.info('先打开一篇笔记再插入图片')
+    return
+  }
+  void noteEditorRef.value?.insertImageEmbed(name)
+}
+
+/**
+ * 图片改名后同步当前笔记。
+ *
+ * <p>后端已经把所有笔记里的引用改成了新名字；本地这份还是旧名字，
+ * 直接改内存里的正文而不是重载，才不会被未保存的编辑覆盖，也不会丢掉正在写的内容。
+ */
+function onImageRenamed(from: string, to: string): void {
+  const current = noteContent.value
+  if (!current) return
+  const next = current
+    .split(`![[${from}]]`).join(`![[${to}]]`)
+    .split(`![[${from}|`).join(`![[${to}|`)
+  if (next === current) return
+  noteContent.value = next
+  touchActiveNote()
 }
 
 /** 源文档被后端改写后重新载入，避免下一次保存把旧正文写回去 */

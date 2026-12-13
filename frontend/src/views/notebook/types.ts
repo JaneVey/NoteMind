@@ -11,7 +11,7 @@ import type { Id } from '@/types/common'
  */
 
 /** 侧栏 Tab */
-export type SideTab = 'folders' | 'recent' | 'search'
+export type SideTab = 'folders' | 'recent' | 'search' | 'images'
 
 /** 编辑器视图模式 */
 export type ViewMode = 'writing' | 'source' | 'reading'

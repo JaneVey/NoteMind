@@ -44,6 +44,8 @@ public enum ErrorCode {
     FOLDER_NOT_EMPTY(3005, 400, "文件夹下还有内容，无法删除"),
     FOLDER_NAME_EXISTS(3006, 400, "已存在同名文件夹"),
     NOTE_TITLE_EXISTS(3007, 400, "同一文件夹下已存在同名笔记"),
+    NOTE_IMAGE_NOT_FOUND(3008, 404, "图片不存在"),
+    NOTE_IMAGE_NAME_EXISTS(3009, 400, "已存在同名图片"),
 
     // ---------- 4xxx 知识库 ----------
     KNOWLEDGE_BASE_NOT_FOUND(4001, 404, "知识库不存在"),
