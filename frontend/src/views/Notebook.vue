@@ -212,7 +212,7 @@
 
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowUpRight, Check, CloudUpload, Code2, Eye, Notebook as NotebookIcon, PenLine, Pencil,
   Plus, Save, Trash2, X,
@@ -259,6 +259,7 @@ const SAVE_DEBOUNCE_MS = 800
 const authStore = useAuthStore()
 const noteStore = useNoteStore()
 const route = useRoute()
+const router = useRouter()
 const noteEditorRef = ref<InstanceType<typeof NoteEditor> | null>(null)
 const sidebarRef = ref<InstanceType<typeof NotebookSidebar> | null>(null)
 
@@ -273,9 +274,17 @@ async function openNoteFromQuery(): Promise<boolean> {
   const raw = route.query.noteId
   const noteId = Array.isArray(raw) ? raw[0] : raw
   if (!noteId) return false
+  // 消费掉参数：留在笔记页时再次点「在笔记中打开」，query 变化才能继续触发
+  void router.replace({ path: '/notebook' })
   await selectNote(noteId)
   return true
 }
+
+// 已经在笔记页时（例如从右侧 AI 面板记完笔记再点「在笔记中打开」），
+// 只变 query 不会重新挂载，必须监听它
+watch(() => route.query.noteId, (value) => {
+  if (value) void openNoteFromQuery()
+})
 
 /** 供侧边栏 AI 取当前选中的正文；null 表示选区已离开正文 */
 function getEditorSelection(): string | null {

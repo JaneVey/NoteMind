@@ -100,6 +100,6 @@ export interface EditorFormatState {
   commands: Record<string, boolean>
   /** 当前块级格式：h1 / h2 / h3 / p / blockquote / pre */
   block: string
-  /** 当前背景高亮，形如 rgb(255, 240, 174)；没有高亮时为 transparent */
+  /** 当前高亮：transparent / default / red / orange / yellow / green / blue / purple */
   highlight: string
 }

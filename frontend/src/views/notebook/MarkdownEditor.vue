@@ -347,6 +347,7 @@ onMounted(() => {
       EditorView.domEventHandlers({
         paste: onPaste,
         drop: onDrop,
+        mousedown: onEditorMouseDown,
       }),
     ],
   })
@@ -368,6 +369,7 @@ watch(() => imageStore.version, () => {
 })
 
 onBeforeUnmount(() => {
+  closeHighlightPalette()
   hostRef.value?.removeEventListener('nm:open-link', onOpenLink)
   hostRef.value?.removeEventListener('nm:scroll-anchor', onScrollAnchor)
   hostRef.value?.removeEventListener('nm:search-tag', onSearchTag)
@@ -631,6 +633,180 @@ function parity(text: string, token: string): boolean {
   return (text.split(token).length - 1) % 2 === 1
 }
 
+/** 彩色高亮沿用 Obsidian 的约定：`==` 后面跟一个颜色圆点，渲染时按圆点取色 */
+const HIGHLIGHT_EMOJI: Record<string, string> = {
+  red: '🔴',
+  orange: '🟠',
+  yellow: '🟡',
+  green: '🟢',
+  blue: '🔵',
+  purple: '🟣',
+}
+
+const EMOJI_COLOR: Record<string, string> = Object.fromEntries(
+  Object.entries(HIGHLIGHT_EMOJI).map(([key, emoji]) => [emoji, key]),
+)
+
+const HIGHLIGHT_EMOJI_PATTERN = /^(🔴|🟠|🟡|🟢|🔵|🟣)/u
+
+/** 点击源码里的颜色圆点时弹出的调色板 */
+const HIGHLIGHT_MENU = [
+  { key: '', label: '默认', hex: '' },
+  { key: 'red', label: '红色', hex: '#ef4444' },
+  { key: 'orange', label: '橙色', hex: '#f97316' },
+  { key: 'yellow', label: '黄色', hex: '#eab308' },
+  { key: 'green', label: '绿色', hex: '#22c55e' },
+  { key: 'blue', label: '蓝色', hex: '#3b82f6' },
+  { key: 'purple', label: '紫色', hex: '#8b5cf6' },
+]
+
+let highlightPalette: HTMLElement | null = null
+
+function closeHighlightPalette(): void {
+  if (!highlightPalette) return
+  highlightPalette.remove()
+  highlightPalette = null
+  document.removeEventListener('mousedown', onPaletteOutside, true)
+  document.removeEventListener('keydown', onPaletteKey, true)
+}
+
+function onPaletteOutside(event: Event): void {
+  const target = event.target
+  if (highlightPalette && target instanceof Node && highlightPalette.contains(target)) return
+  closeHighlightPalette()
+}
+
+function onPaletteKey(event: Event): void {
+  if (event instanceof KeyboardEvent && event.key === 'Escape') closeHighlightPalette()
+}
+
+/** 在点击位置弹出色板；选中颜色后替换整段高亮的颜色 */
+function openHighlightPalette(x: number, y: number, pos: number): void {
+  closeHighlightPalette()
+  const box = document.createElement('div')
+  box.className = 'cm-highlight-palette'
+  box.style.left = `${x}px`
+  box.style.top = `${y + 6}px`
+
+  for (const item of HIGHLIGHT_MENU) {
+    const button = document.createElement('button')
+    button.type = 'button'
+    const dot = document.createElement('span')
+    dot.className = 'cm-highlight-dot'
+    if (item.hex) dot.style.background = item.hex
+    else dot.classList.add('cm-highlight-dot-default')
+    const label = document.createElement('span')
+    label.textContent = item.label
+    button.append(dot, label)
+    button.addEventListener('mousedown', (event) => {
+      event.preventDefault()
+      event.stopPropagation()
+      if (!view) return
+      view.dispatch({ selection: { anchor: pos } })
+      applyHighlight(item.key)
+      closeHighlightPalette()
+    })
+    box.appendChild(button)
+  }
+
+  document.body.appendChild(box)
+  highlightPalette = box
+  // 当前这次点击还没走完，等一轮再挂外部关闭
+  window.setTimeout(() => {
+    document.addEventListener('mousedown', onPaletteOutside, true)
+    document.addEventListener('keydown', onPaletteKey, true)
+  }, 0)
+}
+
+/** 点中 `==🔴` 里的圆点时，拦下光标定位，改为弹出色板 */
+function onEditorMouseDown(event: MouseEvent): boolean {
+  if (!view || event.button !== 0) return false
+  const pos = view.posAtCoords({ x: event.clientX, y: event.clientY })
+  if (pos === null) return false
+  const line = view.state.doc.lineAt(pos)
+  const offset = pos - line.from
+  const emojis = new Set(Object.values(HIGHLIGHT_EMOJI))
+  for (const index of [offset, offset - 2]) {
+    if (index < 0 || index + 2 > line.text.length) continue
+    if (!emojis.has(line.text.slice(index, index + 2))) continue
+    if (!line.text.slice(0, index).endsWith('==')) continue
+    event.preventDefault()
+    openHighlightPalette(event.clientX, event.clientY, line.from + index)
+    return true
+  }
+  return false
+}
+
+/** 光标处的高亮状态：transparent / default / red… */
+function highlightKeyAt(before: string): string {
+  const openIndex = before.lastIndexOf('==')
+  if (openIndex < 0) return 'transparent'
+  if ((before.slice(0, openIndex).split('==').length - 1) % 2 !== 0) return 'transparent'
+  const content = before.slice(openIndex + 2)
+  const emoji = content.match(HIGHLIGHT_EMOJI_PATTERN)?.[0]
+  return emoji ? (EMOJI_COLOR[emoji] ?? 'default') : 'default'
+}
+
+/**
+ * 应用或切换高亮。color 为空表示默认高亮 `==文字==`。
+ *
+ * <p>点在同一个颜色上是取消；换成别的颜色则替换标记，不会嵌套。
+ */
+function applyHighlight(color: string): void {
+  if (!view) return
+  const state = view.state
+  const { from, to } = state.selection.main
+  const doc = state.doc
+  const line = doc.lineAt(from)
+  const before = doc.sliceString(line.from, from)
+
+  let start = from
+  let end = to
+  let content = doc.sliceString(from, to)
+  let current = ''
+
+  const openIndex = before.lastIndexOf('==')
+  if (openIndex >= 0 && (before.slice(0, openIndex).split('==').length - 1) % 2 === 0) {
+    const closeIndex = doc.sliceString(to).indexOf('==')
+    if (closeIndex >= 0) {
+      const absStart = line.from + openIndex
+      const absEnd = to + closeIndex + 2
+      const inner = doc.sliceString(absStart + 2, absEnd - 2)
+      const emoji = inner.match(HIGHLIGHT_EMOJI_PATTERN)?.[0] ?? ''
+      current = emoji ? (EMOJI_COLOR[emoji] ?? 'default') : 'default'
+      start = absStart
+      end = absEnd
+      content = inner.slice(emoji.length)
+    }
+  }
+
+  // 选区本身带着标记的情况：去掉标记再按新颜色包
+  if (!current && content.startsWith('==') && content.endsWith('==') && content.length >= 4) {
+    content = content.slice(2, -2)
+    const emoji = content.match(HIGHLIGHT_EMOJI_PATTERN)?.[0] ?? ''
+    current = emoji ? (EMOJI_COLOR[emoji] ?? 'default') : 'default'
+    content = content.slice(emoji.length)
+  }
+
+  const requested = color || 'default'
+  if (current && current === requested) {
+    view.dispatch({
+      changes: { from: start, to: end, insert: content },
+      selection: { anchor: start, head: start + content.length },
+    })
+    view.focus()
+    return
+  }
+
+  const open = color ? `==${HIGHLIGHT_EMOJI[color] ?? ''}` : '=='
+  const text = `${open}${content}==`
+  view.dispatch({
+    changes: { from: start, to: end, insert: text },
+    selection: { anchor: start + open.length, head: start + open.length + content.length },
+  })
+  view.focus()
+}
+
 function computeFormatState(state: EditorState): EditorFormatState {
   const { from, to } = state.selection.main
   const line = state.doc.lineAt(from)
@@ -644,7 +820,7 @@ function computeFormatState(state: EditorState): EditorFormatState {
   else if (/^\s{0,3}>/.test(lineText)) block = 'blockquote'
   else if (/^\s{0,3}```/.test(lineText)) block = 'pre'
 
-  const highlight = parity(before, '==')
+  const highlight = highlightKeyAt(before)
   void to
   return {
     commands: {
@@ -654,12 +830,13 @@ function computeFormatState(state: EditorState): EditorFormatState {
       italic: parity(italicText, '*'),
       strikeThrough: parity(before, '~~'),
       inlineCode: parity(before, '`'),
+      comment: parity(before, '%%'),
       insertUnorderedList: /^\s*[-*+]\s+/.test(lineText),
       insertOrderedList: /^\s*\d+[.)]\s+/.test(lineText),
       task: /^\s*[-*+]\s+\[[ xX]\]/.test(lineText),
     },
     block,
-    highlight: highlight ? '#fff9c4' : 'transparent',
+    highlight,
   }
 }
 
@@ -748,7 +925,8 @@ function runCommand(name: string, value?: string): void {
     case 'bold': wrapInline('**'); return
     case 'italic': wrapInline('*'); return
     case 'strikeThrough': wrapInline('~~'); return
-    case 'highlight': wrapInline('=='); return
+    case 'highlight': applyHighlight(value ?? ''); return
+    case 'comment': wrapInline('%%'); return
     case 'inlineCode': wrapInline('`'); return
     case 'insertUnorderedList':
       mapLines(view, (text) => {
@@ -1082,6 +1260,50 @@ defineExpose({
   max-width: 100%;
   border-radius: 8px;
 }
+
+/* 高亮：默认黄色，带颜色圆点的按圆点取色 */
+.markdown-editor .cm-md-block mark {
+  border-radius: 3px;
+  background: #fff3b0;
+  padding: 0 2px;
+}
+.markdown-editor .cm-md-block .hl-red { background: #fecaca; }
+.markdown-editor .cm-md-block .hl-orange { background: #fed7aa; }
+.markdown-editor .cm-md-block .hl-yellow { background: #fef08a; }
+.markdown-editor .cm-md-block .hl-green { background: #bbf7d0; }
+.markdown-editor .cm-md-block .hl-blue { background: #bfdbfe; }
+.markdown-editor .cm-md-block .hl-purple { background: #e9d5ff; }
+
+/* 点击源码里的颜色圆点弹出的调色板 */
+.cm-highlight-palette {
+  position: fixed;
+  z-index: 950;
+  width: 150px;
+  border: 1px solid #ececec;
+  border-radius: 12px;
+  background: #ffffff;
+  padding: 6px;
+  box-shadow: 0 10px 28px rgba(24, 24, 27, .16);
+}
+.cm-highlight-palette button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 9px;
+  border-radius: 6px;
+  padding: 6px 9px;
+  color: #27272a;
+  font-size: 13px;
+}
+.cm-highlight-palette button:hover { background: #e8f5ee; color: #247456; }
+.cm-highlight-dot {
+  height: 13px;
+  width: 13px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .08);
+}
+.cm-highlight-dot-default { background: linear-gradient(135deg, #f4f4f5 50%, #d4d4d8 50%); }
 
 /* 编辑态里注释保留为灰色文本，只有阅读模式才隐藏 */
 .markdown-editor .md-comment {

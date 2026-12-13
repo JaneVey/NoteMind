@@ -465,6 +465,12 @@ defineExpose({ getSelectedText, insertImageEmbed, scrollToAnchor })
 }
 .reading-content :deep(.math-block) { margin: 14px 0; overflow-x: auto; text-align: center; }
 .reading-content :deep(mark) { border-radius: 3px; background: #fff3b0; padding: 0 2px; }
+.reading-content :deep(.hl-red) { background: #fecaca; }
+.reading-content :deep(.hl-orange) { background: #fed7aa; }
+.reading-content :deep(.hl-yellow) { background: #fef08a; }
+.reading-content :deep(.hl-green) { background: #bbf7d0; }
+.reading-content :deep(.hl-blue) { background: #bfdbfe; }
+.reading-content :deep(.hl-purple) { background: #e9d5ff; }
 .reading-content :deep(.ta-center) { text-align: center; }
 .reading-content :deep(.ta-right) { text-align: right; }
 .reading-content :deep(.tag-chip) {

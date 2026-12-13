@@ -336,6 +336,23 @@ function withSafeInlineTags(html: string): string {
     .replace(/&lt;\/span&gt;/gi, '</span>')
 }
 
+const HIGHLIGHT_EMOJI_COLOR: Record<string, string> = {
+  '🔴': 'red',
+  '🟠': 'orange',
+  '🟡': 'yellow',
+  '🟢': 'green',
+  '🔵': 'blue',
+  '🟣': 'purple',
+}
+
+/** `==文字==` 默认高亮；`==🟡文字==` 按颜色圆点给出对应底色，渲染时圆点本身不显示 */
+function highlightHtml(content: string): string {
+  const emoji = content.match(/^(🔴|🟠|🟡|🟢|🔵|🟣)/u)?.[0]
+  const color = emoji ? HIGHLIGHT_EMOJI_COLOR[emoji] : ''
+  const text = emoji ? content.slice(emoji.length) : content
+  return color ? `<mark class="hl-${color}">${text}</mark>` : `<mark>${text}</mark>`
+}
+
 /**
  * 行内标记的统一实现，输入是**已转义**的文本。
  *
@@ -360,7 +377,7 @@ function renderInlineSource(html: string, footnotes?: FootnoteContext): string {
     .replace(/!\[(.*?)\]\((.*?)\)/g, (_match, alt: string, url: string) => `<img src="${attrValue(url)}" alt="${attrValue(alt)}">`)
     .replace(/\[(.*?)\]\((.*?)\)/g, (_match, text: string, url: string) => linkHtml(text, url))
     .replace(/&lt;((?:https?|mailto):[^\s<>]+)&gt;/g, (_match, url: string) => autoLinkHtml(url))
-    .replace(/==(.*?)==/g, '<mark>$1</mark>')
+    .replace(/==(.*?)==/g, (_match, content: string) => highlightHtml(content))
     // 三星号先处理，否则会被 ** 截成半边
     .replace(/\*\*\*(.+?)\*\*\*/g, '<strong><em>$1</em></strong>')
     .replace(/\*\*(.*?)\*\*/g, '<strong>$1</strong>')
